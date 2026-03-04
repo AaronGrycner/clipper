@@ -2,6 +2,7 @@
 import argparse
 import os
 import sys
+import time
 from pathlib import Path
 
 # Add project root for imports
@@ -15,6 +16,7 @@ try:
 except ImportError:
     print("Install openai: pip install openai", file=sys.stderr)
     sys.exit(1)
+
 
 DEFAULT_PROMPT = (
     "Generate a single short, catchy caption for a TikTok-style vertical video. "
@@ -38,28 +40,75 @@ Vibe: {vibe}"""
 
 
 def get_caption(client: OpenAI, user_prompt: str, video_path: Path, model: str) -> str:
+    """Call OpenAI to get one caption for the video. Uses Responses API for gpt-5-mini, Chat Completions otherwise."""
     filename = video_path.name
     user_content = user_prompt + "\n\nVideo (for variety): " + filename
+    raw = ""
 
-    resp = client.responses.create(
-        model=model,
-        input=[
-            {
-                "role": "system",
-                "content": "You output only the two-line caption text, nothing else."
-            },
-            {
-                "role": "user",
-                "content": user_content
-            }
-        ],
-        max_output_tokens=100,
-    )
+    use_responses_api = "gpt-5-mini" in model.lower()
 
-    raw = resp.output_text or ""
+    if use_responses_api:
+        # GPT-5-mini: use Responses API with reasoning effort (required for this model).
+        # Use enough max_output_tokens for reasoning + two-line caption (100 was truncating before caption).
+        resp = client.responses.create(
+            model=model,
+            input=[
+                {"role": "system", "content": "You output only the two-line caption text, nothing else."},
+                {"role": "user", "content": user_content},
+            ],
+            max_output_tokens=512,
+            reasoning={"effort": "low"},  # low = fast, economical for short captions
+        )
+        # If response is incomplete (e.g. hit limit or still generating), poll until completed so we get output_text.
+        deadline = time.monotonic() + 60
+        while getattr(resp, "status", None) == "incomplete" and time.monotonic() < deadline:
+            resp = client.responses.retrieve(resp.id)
+            time.sleep(0.5)
+        raw = (getattr(resp, "output_text", None) or "").strip()
+        # Fallback: some SDKs expose output via output_items
+        if not raw and getattr(resp, "output", None):
+            for item in resp.output:
+                if getattr(item, "content", None):
+                    for block in item.content:
+                        if getattr(block, "text", None):
+                            raw = (raw + " " + block.text).strip()
+    else:
+        # gpt-4o-mini and others: Chat Completions API
+        resp = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": "You output only the two-line caption text, nothing else."},
+                {"role": "user", "content": user_content},
+            ],
+            max_completion_tokens=100,
+        )
+        raw = (resp.choices[0].message.content or "").strip().strip('"\'')
     print(f"[OpenAI raw] {video_path.name}: {raw!r}")
 
-    return raw.strip()
+    text = raw
+    if text:
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        text = text.replace("\u2028", "\n").replace("\u2029", "\n")
+        text = text.replace("\u00a0", " ")
+
+        # If no newline exists, split on sentence punctuation
+        if "\n" not in text:
+            for sep in [". ", "? ", "! "]:
+                if sep in text:
+                    first, rest = text.split(sep, 1)
+                    text = first + sep.strip() + "\n" + rest
+                    break
+
+        # Now remove all periods
+        text = text.replace(".", "")
+
+    if not text or not text.strip():
+        print(
+            f"[OpenAI debug] Empty caption for {video_path.name}. Raw content: {raw!r}",
+            file=sys.stderr
+        )
+
+    return text.strip() if text else ""
 
 
 def main():
@@ -75,8 +124,8 @@ def main():
                         help="OpenAI API key (or set OPENAI_API_KEY)")
     parser.add_argument("--output", "-o", type=Path,
                         help="Output file or folder (default: next to each input with _text suffix)")
-    parser.add_argument("--model", "-m", default="gpt-4o-mini",
-                        help="OpenAI model (default: gpt-4o-mini)")
+    parser.add_argument("--model", "-m", default="gpt-5-mini",
+                        help="OpenAI model (default: gpt-5-mini)")
     parser.add_argument("--font-size", type=int, default=22, help="Overlay font size")
     args = parser.parse_args()
 
@@ -84,12 +133,17 @@ def main():
         print("Error: Set OPENAI_API_KEY or pass --api-key", file=sys.stderr)
         return 1
 
+    # Avoid UnicodeEncodeError in request headers if key has non-ASCII (e.g. invisible chars)
+    api_key = (args.api_key or "").encode("ascii", "ignore").decode("ascii")
+    if api_key != (args.api_key or ""):
+        print("Warning: API key contained non-ASCII characters; they were removed. If requests fail, re-paste the key.", file=sys.stderr)
+
     input_path = args.input.resolve()
     if not input_path.exists():
         print(f"Input not found: {input_path}", file=sys.stderr)
         return 1
 
-    client = OpenAI(api_key=args.api_key)
+    client = OpenAI(api_key=api_key)
 
     if args.prompt:
         prompt_text = args.prompt.format(vibe=args.vibe or "")

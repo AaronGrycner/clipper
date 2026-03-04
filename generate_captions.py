@@ -1,0 +1,130 @@
+"""Generate unique captions per video via OpenAI and overlay them."""
+import argparse
+import os
+import sys
+from pathlib import Path
+
+# Add project root for imports
+PROJECT_ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from add_text_overlay import add_text_overlay, VIDEO_EXTENSIONS
+
+try:
+    from openai import OpenAI
+except ImportError:
+    print("Install openai: pip install openai", file=sys.stderr)
+    sys.exit(1)
+
+DEFAULT_PROMPT = (
+    "Generate a single short, catchy caption for a TikTok-style vertical video. "
+    "Reply with only the caption text, no quotes or explanation. "
+    "Video filename: {filename}"
+)
+
+HOOK_PROMPT = """Generate ONE emotional TikTok hook.
+
+STRICT RULES:
+- Exactly two lines.
+- Each line must be 3 to 6 words.
+- Melancholy tone.
+- First line sets up the second.
+- No emojis.
+- No quotes.
+- No hashtags.
+- No extra text.
+
+Vibe: {vibe}"""
+
+
+def get_caption(client: OpenAI, user_prompt: str, video_path: Path, model: str) -> str:
+    filename = video_path.name
+    user_content = user_prompt + "\n\nVideo (for variety): " + filename
+
+    resp = client.responses.create(
+        model=model,
+        input=[
+            {
+                "role": "system",
+                "content": "You output only the two-line caption text, nothing else."
+            },
+            {
+                "role": "user",
+                "content": user_content
+            }
+        ],
+        max_output_tokens=100,
+    )
+
+    raw = resp.output_text or ""
+    print(f"[OpenAI raw] {video_path.name}: {raw!r}")
+
+    return raw.strip()
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Generate a unique caption per video with OpenAI and overlay it."
+    )
+    parser.add_argument("input", type=Path, help="Video file or folder of videos")
+    parser.add_argument("--vibe", "-v", default="",
+                        help="Vibe for the two-line hook (e.g. 'late night in the city', 'lost love'). Used in the fixed hook prompt.")
+    parser.add_argument("--prompt", "-p", default=None,
+                        help="Override: custom prompt template with {vibe} and optional {filename}. If not set, uses the built-in two-line hook prompt.")
+    parser.add_argument("--api-key", "-k", default=os.environ.get("OPENAI_API_KEY"),
+                        help="OpenAI API key (or set OPENAI_API_KEY)")
+    parser.add_argument("--output", "-o", type=Path,
+                        help="Output file or folder (default: next to each input with _text suffix)")
+    parser.add_argument("--model", "-m", default="gpt-4o-mini",
+                        help="OpenAI model (default: gpt-4o-mini)")
+    parser.add_argument("--font-size", type=int, default=22, help="Overlay font size")
+    args = parser.parse_args()
+
+    if not args.api_key:
+        print("Error: Set OPENAI_API_KEY or pass --api-key", file=sys.stderr)
+        return 1
+
+    input_path = args.input.resolve()
+    if not input_path.exists():
+        print(f"Input not found: {input_path}", file=sys.stderr)
+        return 1
+
+    client = OpenAI(api_key=args.api_key)
+
+    if args.prompt:
+        prompt_text = args.prompt.format(vibe=args.vibe or "")
+    else:
+        prompt_text = HOOK_PROMPT.format(vibe=args.vibe or "melancholy")
+
+    if input_path.is_file():
+        videos = [input_path] if input_path.suffix.lower() in VIDEO_EXTENSIONS else []
+    else:
+        videos = [f for f in input_path.rglob("*") if f.is_file() and f.suffix.lower() in VIDEO_EXTENSIONS]
+
+    if not videos:
+        print("No video files found.", file=sys.stderr)
+        return 1
+
+    out_dir = args.output.resolve() if args.output else (input_path.parent if input_path.is_file() else input_path)
+    if args.output and args.output.suffix:
+        out_dir = args.output.parent
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    for i, video in enumerate(videos):
+        caption = get_caption(client, prompt_text, video, args.model)
+        if not caption or not caption.strip():
+            print(f"[{i+1}/{len(videos)}] {video.name} -> (empty caption, skipping overlay)", file=sys.stderr)
+            continue
+        out_file = out_dir / f"{video.stem}_text{video.suffix}"
+        print(f"[{i+1}/{len(videos)}] {video.name} -> \"{caption}\" -> {out_file.name}")
+        try:
+            add_text_overlay(video, out_file, caption, font_size=args.font_size)
+        except Exception as e:
+            print(f"  Error: {e}", file=sys.stderr)
+
+    print(f"Done. Processed {len(videos)} videos.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

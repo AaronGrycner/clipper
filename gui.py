@@ -187,6 +187,25 @@ class ClipperGUI:
         self.upload_drive_id.pack(fill=tk.X, pady=(0, 10))
         ttk.Button(up_frame, text="Upload to Drive", command=self.do_upload).pack(anchor=tk.W)
 
+        # --- Create CSV tab ---
+        csv_frame = ttk.Frame(nb, padding=5)
+        nb.add(csv_frame, text="Create CSV")
+        ttk.Label(csv_frame, text="Drive folder ID (from the folder URL in Drive):").pack(anchor=tk.W)
+        self.csv_folder_id = ttk.Entry(csv_frame, width=45)
+        self.csv_folder_id.pack(fill=tk.X, pady=(0, 5))
+        ttk.Label(csv_frame, text="Caption (used for all rows; newlines OK):").pack(anchor=tk.W, pady=(10, 0))
+        self.csv_caption = tk.Text(csv_frame, height=5, width=50, wrap=tk.WORD)
+        self.csv_caption.pack(fill=tk.X, pady=(0, 5))
+        self.csv_caption.insert("1.0", "Link in bio\n\n#newmusic #spotifyplaylist #fyp")
+        ttk.Label(csv_frame, text="Output CSV file:").pack(anchor=tk.W, pady=(10, 0))
+        csv_out_row = ttk.Frame(csv_frame)
+        csv_out_row.pack(fill=tk.X, pady=(0, 10))
+        self.csv_output = ttk.Entry(csv_out_row, width=35)
+        self.csv_output.insert(0, str(PROJECT_ROOT / "tiktok_posts.csv"))
+        self.csv_output.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        ttk.Button(csv_out_row, text="Browse", command=lambda: self.browse_save_file(self.csv_output, [("CSV", "*.csv"), ("All", "*")])).pack(side=tk.LEFT)
+        ttk.Button(csv_frame, text="Create CSV", command=self.do_create_csv).pack(anchor=tk.W)
+
         # Log area
         ttk.Separator(main, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=10)
         ttk.Label(main, text="Output:").pack(anchor=tk.W)
@@ -201,6 +220,12 @@ class ClipperGUI:
 
     def browse_file(self, entry, types):
         path = filedialog.askopenfilename(initialdir=PROJECT_ROOT, filetypes=types)
+        if path:
+            entry.delete(0, tk.END)
+            entry.insert(0, path)
+
+    def browse_save_file(self, entry, types):
+        path = filedialog.asksaveasfilename(initialdir=PROJECT_ROOT, filetypes=types, defaultextension=".csv")
         if path:
             entry.delete(0, tk.END)
             entry.insert(0, path)
@@ -309,6 +334,23 @@ class ClipperGUI:
         drive_id = self.upload_drive_id.get().strip()
         if drive_id:
             cmd.extend(["--folder-id", drive_id])
+        run_script(self.log, cmd)
+
+    @run_in_thread
+    def do_create_csv(self):
+        folder_id = self.csv_folder_id.get().strip()
+        if not folder_id:
+            self.root.after(0, lambda: messagebox.showwarning("Create CSV", "Enter a Drive folder ID."))
+            return
+        caption = self.csv_caption.get("1.0", tk.END).strip()
+        out = self.csv_output.get().strip() or str(PROJECT_ROOT / "tiktok_posts.csv")
+        cmd = [
+            sys.executable,
+            str(PROJECT_ROOT / "create_csv.py"),
+            "--folder-id", folder_id,
+            "--caption", caption,
+            "--output", out,
+        ]
         run_script(self.log, cmd)
 
     def run(self):

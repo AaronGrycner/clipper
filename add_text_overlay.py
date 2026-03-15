@@ -135,6 +135,9 @@ def main():
         stem = input_path.stem
         output_path = input_path.parent / f"{stem}_text{input_path.suffix}"
     output_path = output_path.resolve()
+    # If --output is a directory, write the file inside it
+    if output_path.is_dir():
+        output_path = output_path / f"{input_path.stem}_text{input_path.suffix}"
 
     print(f"Adding text to {input_path}")
     print(f"Output: {output_path}")

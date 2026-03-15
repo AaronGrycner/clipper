@@ -31,6 +31,9 @@ STRICT RULES:
 - Each line must be 3 to 6 words.
 - Melancholy tone.
 - First line sets up the second.
+- Second line reveals a twist or realization.
+- Write it like viral TikTok on-screen text.
+- Avoid clichés.
 - No emojis.
 - No quotes.
 - No hashtags.

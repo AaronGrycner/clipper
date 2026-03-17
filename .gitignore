@@ -28,6 +28,8 @@ playlist_girl/
 Alt Girl Music Songs/
 sounds/
 video playlist overlay/
+api_keys/
+prompts/
 
 # 📄 Generated data
 *.csv

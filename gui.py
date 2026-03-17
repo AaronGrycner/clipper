@@ -78,28 +78,6 @@ class ClipperGUI:
         ttk.Label(browser_row, text="(use browser if Pinterest blocks)").pack(side=tk.LEFT)
         ttk.Button(dl_frame, text="Download clips", command=self.do_download).pack(anchor=tk.W)
 
-        # --- Purge tab ---
-        purge_frame = ttk.Frame(nb, padding=5)
-        nb.add(purge_frame, text="Purge")
-        ttk.Label(purge_frame, text="Folder to purge (low-quality videos):").pack(anchor=tk.W)
-        purge_row = ttk.Frame(purge_frame)
-        purge_row.pack(fill=tk.X, pady=(0, 10))
-        self.purge_folder = ttk.Entry(purge_row, width=35)
-        self.purge_folder.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
-        ttk.Button(purge_row, text="Browse", command=self.browse_purge).pack(side=tk.LEFT)
-        ttk.Button(purge_frame, text="Purge low quality", command=self.do_purge).pack(anchor=tk.W)
-
-        # --- Process tab ---
-        proc_frame = ttk.Frame(nb, padding=5)
-        nb.add(proc_frame, text="Process")
-        ttk.Label(proc_frame, text="Folder to process (nondetection transforms):").pack(anchor=tk.W)
-        proc_row = ttk.Frame(proc_frame)
-        proc_row.pack(fill=tk.X, pady=(0, 10))
-        self.proc_folder = ttk.Entry(proc_row, width=35)
-        self.proc_folder.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
-        ttk.Button(proc_row, text="Browse", command=self.browse_process).pack(side=tk.LEFT)
-        ttk.Button(proc_frame, text="Process videos", command=self.do_process).pack(anchor=tk.W)
-
         # --- Create video tab ---
         create_frame = ttk.Frame(nb, padding=5)
         nb.add(create_frame, text="Create video")
@@ -188,6 +166,41 @@ class ClipperGUI:
             state="readonly",
         )
         self.text_position.set("center")
+        self.text_position.pack(side=tk.LEFT, padx=5)
+        ttk.Label(text_opts, text="Start% (0–100):").pack(side=tk.LEFT, padx=(15, 0))
+        self.text_start = ttk.Spinbox(text_opts, from_=0.0, to=100.0, increment=5.0, width=5)
+        self.text_start.delete(0, tk.END)
+        self.text_start.insert(0, "0.0")
+        self.text_start.pack(side=tk.LEFT, padx=2)
+        ttk.Label(text_opts, text="End% (0–100):").pack(side=tk.LEFT)
+        self.text_end = ttk.Spinbox(text_opts, from_=0.0, to=100.0, increment=5.0, width=5)
+        self.text_end.delete(0, tk.END)
+        self.text_end.insert(0, "1.0")
+        self.text_end.pack(side=tk.LEFT, padx=2)
+        ttk.Label(text_frame, text="Effect:").pack(anchor=tk.W, pady=(5, 0))
+        self.text_effect = ttk.Combobox(
+            text_frame,
+            width=16,
+            values=["none", "flicker-in", "flicker-out", "flicker-in-out"],
+            state="readonly",
+        )
+        self.text_effect.set("none")
+        self.text_effect.pack(anchor=tk.W, pady=(0, 5))
+        icon_row = ttk.Frame(text_frame)
+        icon_row.pack(fill=tk.X, pady=(5, 0))
+        self.text_icon_enabled = tk.BooleanVar(value=False)
+        ttk.Checkbutton(icon_row, text="Add icon under text", variable=self.text_icon_enabled).pack(side=tk.LEFT)
+        ttk.Label(icon_row, text="Icon PNG:").pack(side=tk.LEFT, padx=(10, 0))
+        self.text_icon_path = ttk.Entry(icon_row, width=25)
+        self.text_icon_path.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(2, 2))
+        ttk.Button(icon_row, text="Browse", command=lambda: self.browse_file(self.text_icon_path, [("PNG", "*.png")])).pack(side=tk.LEFT)
+        icon_opts = ttk.Frame(text_frame)
+        icon_opts.pack(fill=tk.X, pady=(0, 5))
+        ttk.Label(icon_opts, text="Icon size %:").pack(side=tk.LEFT)
+        self.text_icon_size = ttk.Spinbox(icon_opts, from_=1.0, to=50.0, increment=1.0, width=5)
+        self.text_icon_size.delete(0, tk.END)
+        self.text_icon_size.insert(0, "10.0")
+        self.text_icon_size.pack(side=tk.LEFT, padx=5)
         self.text_batch = tk.BooleanVar(value=False)
         ttk.Checkbutton(text_opts, text="Batch (all videos in folder)", variable=self.text_batch).pack(side=tk.LEFT, padx=10)
         ttk.Label(text_frame, text="Output folder (optional; for batch or custom location):").pack(anchor=tk.W, pady=(5, 0))
@@ -261,6 +274,25 @@ class ClipperGUI:
         self.vo_size.pack(side=tk.LEFT, padx=5)
         self.vo_loop = tk.BooleanVar(value=True)
         ttk.Checkbutton(vo_opts, text="Loop overlay", variable=self.vo_loop).pack(side=tk.LEFT, padx=10)
+        ttk.Label(vo_opts, text="Start% (0–100):").pack(side=tk.LEFT, padx=(10, 0))
+        self.vo_start = ttk.Spinbox(vo_opts, from_=0.0, to=100.0, increment=5.0, width=5)
+        self.vo_start.delete(0, tk.END)
+        self.vo_start.insert(0, "0.0")
+        self.vo_start.pack(side=tk.LEFT, padx=2)
+        ttk.Label(vo_opts, text="End% (0–100):").pack(side=tk.LEFT)
+        self.vo_end = ttk.Spinbox(vo_opts, from_=0.0, to=100.0, increment=5.0, width=5)
+        self.vo_end.delete(0, tk.END)
+        self.vo_end.insert(0, "1.0")
+        self.vo_end.pack(side=tk.LEFT, padx=2)
+        ttk.Label(vo_frame, text="Effect:").pack(anchor=tk.W, pady=(5, 0))
+        self.vo_effect = ttk.Combobox(
+            vo_frame,
+            width=16,
+            values=["none", "flicker-in", "flicker-out", "flicker-in-out"],
+            state="readonly",
+        )
+        self.vo_effect.set("none")
+        self.vo_effect.pack(anchor=tk.W, pady=(0, 5))
         ttk.Label(vo_frame, text="Output folder (optional):").pack(anchor=tk.W, pady=(5, 0))
         vo_out_row = ttk.Frame(vo_frame)
         vo_out_row.pack(fill=tk.X, pady=(0, 10))
@@ -292,12 +324,6 @@ class ClipperGUI:
         if path:
             entry.delete(0, tk.END)
             entry.insert(0, path)
-
-    def browse_purge(self):
-        self.browse_folder(self.purge_folder)
-
-    def browse_process(self):
-        self.browse_folder(self.proc_folder)
 
     @run_in_thread
     def do_download(self):
@@ -380,6 +406,16 @@ class ClipperGUI:
         except ValueError:
             font_size = 72
         position = self.text_position.get().strip() or "center"
+        try:
+            start_p = float(self.text_start.get()) / 100.0
+            end_p = float(self.text_end.get()) / 100.0
+        except ValueError:
+            self.root.after(0, lambda: messagebox.showwarning("Text overlay", "Start% and End% must be numbers between 0 and 100."))
+            return
+        if not (0.0 <= start_p < end_p <= 1.0):
+            self.root.after(0, lambda: messagebox.showwarning("Text overlay", "Start% must be < End%, both between 0 and 100."))
+            return
+        effect = self.text_effect.get().strip() or "none"
         out = self.text_output.get().strip()
 
         if use_openai:
@@ -389,11 +425,31 @@ class ClipperGUI:
                 return
             vibe = self.text_vibe.get().strip()
             prompt = self.text_prompt.get("1.0", tk.END).strip()
-            cmd = [sys.executable, str(PROJECT_ROOT / "generate_captions.py"), inp, "--vibe", vibe, "--font-size", str(font_size)]
+            cmd = [
+                sys.executable,
+                str(PROJECT_ROOT / "generate_captions.py"),
+                inp,
+                "--vibe",
+                vibe,
+                "--font-size",
+                str(font_size),
+                "--start",
+                str(start_p),
+                "--end",
+                str(end_p),
+                "--effect",
+                effect,
+                "--position",
+                position,
+            ]
             if prompt:
                 cmd.extend(["--prompt", prompt])
             if out:
                 cmd.extend(["--output", out])
+            if self.text_icon_enabled.get():
+                icon_path = self.text_icon_path.get().strip()
+                if icon_path:
+                    cmd.extend(["--icon", icon_path, "--icon-size", str(self.text_icon_size.get())])
             env = os.environ.copy()
             env["OPENAI_API_KEY"] = api_key
             run_script(self.log, cmd, env=env)
@@ -402,11 +458,31 @@ class ClipperGUI:
         if not text:
             self.root.after(0, lambda: messagebox.showwarning("Text overlay", "Enter text to overlay, or enable OpenAI to generate captions."))
             return
-        cmd = [sys.executable, str(PROJECT_ROOT / "add_text_overlay.py"), inp, "--text", text, "--font-size", str(font_size), "--position", position]
+        cmd = [
+            sys.executable,
+            str(PROJECT_ROOT / "add_text_overlay.py"),
+            inp,
+            "--text",
+            text,
+            "--font-size",
+            str(font_size),
+            "--position",
+            position,
+            "--start",
+            str(start_p),
+            "--end",
+            str(end_p),
+            "--effect",
+            effect,
+        ]
         if self.text_batch.get():
             cmd.append("--batch")
         if out:
             cmd.extend(["--output", out])
+        if self.text_icon_enabled.get():
+            icon_path = self.text_icon_path.get().strip()
+            if icon_path:
+                cmd.extend(["--icon", icon_path, "--icon-size", str(self.text_icon_size.get())])
         run_script(self.log, cmd)
 
     @run_in_thread
@@ -453,6 +529,16 @@ class ClipperGUI:
         except ValueError:
             size_val = 25.0
         position = self.vo_position.get().strip() or "bottom-right"
+        try:
+            start_p = float(self.vo_start.get()) / 100.0
+            end_p = float(self.vo_end.get()) / 100.0
+        except ValueError:
+            self.root.after(0, lambda: messagebox.showwarning("Video overlay", "Start% and End% must be numbers between 0 and 100."))
+            return
+        if not (0.0 <= start_p < end_p <= 1.0):
+            self.root.after(0, lambda: messagebox.showwarning("Video overlay", "Start% must be < End%, both between 0 and 100."))
+            return
+        effect = self.vo_effect.get().strip() or "none"
         cmd = [
             sys.executable,
             str(PROJECT_ROOT / "add_video_overlay.py"),
@@ -460,6 +546,9 @@ class ClipperGUI:
             ov,
             "--position", position,
             "--size", str(size_val),
+            "--start", str(start_p),
+            "--end", str(end_p),
+            "--effect", effect,
         ]
         if not self.vo_loop.get():
             cmd.append("--no-loop")

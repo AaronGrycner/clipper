@@ -50,13 +50,19 @@ def get_caption(client: OpenAI, user_prompt: str, video_path: Path, model: str) 
 
     use_responses_api = "gpt-5-mini" in model.lower()
 
+    system_instruction = (
+        "You output exactly ONE caption, even if the prompt asks for more than one. "
+        "You never list multiple options. "
+        "Do not add extra blank lines, numbering, bullets, labels, or any other text."
+    )
+
     if use_responses_api:
         # GPT-5-mini: use Responses API with reasoning effort (required for this model).
         # Use enough max_output_tokens for reasoning + two-line caption (100 was truncating before caption).
         resp = client.responses.create(
             model=model,
             input=[
-                {"role": "system", "content": "You output only the two-line caption text, nothing else."},
+                {"role": "system", "content": system_instruction},
                 {"role": "user", "content": user_content},
             ],
             max_output_tokens=512,
@@ -80,7 +86,7 @@ def get_caption(client: OpenAI, user_prompt: str, video_path: Path, model: str) 
         resp = client.chat.completions.create(
             model=model,
             messages=[
-                {"role": "system", "content": "You output only the two-line caption text, nothing else."},
+                {"role": "system", "content": system_instruction},
                 {"role": "user", "content": user_content},
             ],
             max_completion_tokens=100,
@@ -106,12 +112,9 @@ def get_caption(client: OpenAI, user_prompt: str, video_path: Path, model: str) 
         text = text.replace(".", "")
 
     if not text or not text.strip():
-        print(
-            f"[OpenAI debug] Empty caption for {video_path.name}. Raw content: {raw!r}",
-            file=sys.stderr
-        )
+        return ""
 
-    return text.strip() if text else ""
+    return text.strip()
 
 
 def main():
@@ -130,6 +133,47 @@ def main():
     parser.add_argument("--model", "-m", default="gpt-5-mini",
                         help="OpenAI model (default: gpt-5-mini)")
     parser.add_argument("--font-size", type=int, default=22, help="Overlay font size")
+    parser.add_argument(
+        "--start",
+        type=float,
+        default=0.0,
+        help="Overlay start as fraction of video duration (0.0–1.0, default 0.0)",
+    )
+    parser.add_argument(
+        "--end",
+        type=float,
+        default=1.0,
+        help="Overlay end as fraction of video duration (0.0–1.0, default 1.0)",
+    )
+    parser.add_argument(
+        "--effect",
+        choices=["none", "flicker-in", "flicker-out", "flicker-in-out"],
+        default="none",
+        help="Overlay effect (default: none)",
+    )
+    parser.add_argument(
+        "--position",
+        choices=["center", "top", "bottom", "top-left", "top-right", "bottom-left", "bottom-right"],
+        default="center",
+        help="Text position on screen (default: center)",
+    )
+    parser.add_argument(
+        "--icon",
+        type=Path,
+        help="Optional PNG icon to draw below the caption",
+    )
+    parser.add_argument(
+        "--icon-size",
+        type=float,
+        default=10.0,
+        help="Icon width as percentage of video width (default: 10)",
+    )
+    parser.add_argument(
+        "--icon-offset",
+        type=int,
+        default=10,
+        help="Vertical offset (pixels) between text and icon (default: 10)",
+    )
     args = parser.parse_args()
 
     if not args.api_key:
@@ -167,6 +211,8 @@ def main():
         out_dir = args.output.parent
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    icon_path = args.icon.resolve() if args.icon and args.icon.exists() else None
+
     for i, video in enumerate(videos):
         caption = get_caption(client, prompt_text, video, args.model)
         if not caption or not caption.strip():
@@ -175,7 +221,19 @@ def main():
         out_file = out_dir / f"{video.stem}_text{video.suffix}"
         print(f"[{i+1}/{len(videos)}] {video.name} -> \"{caption}\" -> {out_file.name}")
         try:
-            add_text_overlay(video, out_file, caption, font_size=args.font_size)
+            add_text_overlay(
+                video,
+                out_file,
+                caption,
+                font_size=args.font_size,
+                position=args.position,
+                start_percent=args.start,
+                end_percent=args.end,
+                effect=args.effect,
+                icon_path=icon_path,
+                icon_size_percent=args.icon_size,
+                icon_offset=args.icon_offset,
+            )
         except Exception as e:
             print(f"  Error: {e}", file=sys.stderr)
 

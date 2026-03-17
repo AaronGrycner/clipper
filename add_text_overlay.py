@@ -1,6 +1,7 @@
-"""Superimpose centered text on videos using TikTok-style font."""
+"""Superimpose centered text (and optional icon) on videos using TikTok-style font."""
 import argparse
 import subprocess
+import tempfile
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -26,6 +27,24 @@ def find_tiktok_font() -> str | None:
     return None
 
 
+def get_video_duration(path: Path) -> float:
+    """Return video duration in seconds using ffprobe."""
+    result = subprocess.run(
+        [
+            "ffprobe",
+            "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            str(path),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=True,
+    )
+    return float(result.stdout.strip())
+
+
 def add_text_overlay(
     input_path: Path,
     output_path: Path,
@@ -37,6 +56,12 @@ def add_text_overlay(
     outline_width: int = 2,
     font_path: str | None = None,
     position: str = "center",
+    start_percent: float = 0.0,
+    end_percent: float = 1.0,
+    effect: str = "none",
+    icon_path: Path | None = None,
+    icon_size_percent: float = 10.0,
+    icon_offset: int = 10,
 ) -> None:
     """Overlay centered text on video using ffmpeg drawtext."""
     fontfile = font_path or find_tiktok_font()
@@ -45,6 +70,19 @@ def add_text_overlay(
     else:
         # Fallback: DejaVu Sans (Linux) or Arial (Windows) - widely available
         font_opt = "font='DejaVu Sans'"
+
+    # Clamp and validate timing percentages
+    start_p = max(0.0, min(1.0, float(start_percent)))
+    end_p = max(0.0, min(1.0, float(end_percent)))
+    if not (0.0 <= start_p < end_p <= 1.0):
+        raise ValueError(f"Invalid start/end percents: start={start_percent}, end={end_percent}")
+
+    # Compute absolute times based on input duration
+    duration_total = get_video_duration(input_path)
+    t_start = duration_total * start_p
+    t_end = duration_total * end_p
+    window = max(0.0, t_end - t_start)
+    flick_window = min(0.3, window / 2.0) if window > 0 else 0.0
 
     # Normalize newlines and split into at most two lines
     norm = text.replace("\r\n", "\n").replace("\r", "\n")
@@ -79,22 +117,100 @@ def add_text_overlay(
         x_expr = "(w-text_w)/2"
 
     filters = []
-    if line1:
+
+    def add_drawtext(line: str, y_expr: str, extra_enable: str | None = None):
+        if not line:
+            return
+        enable_base = f"between(t,{t_start:.3f},{t_end:.3f})"
+        if extra_enable:
+            enable = f"'{enable_base}*{extra_enable}'"
+        else:
+            enable = f"'{enable_base}'"
         filters.append(
-            "drawtext=text='{}':{}:fontsize={}:fontcolor={}:borderw={}:bordercolor={}:x={}:y={}".format(
-                esc(line1), font_opt, font_size, font_color, outline_width, outline_color, x_expr, y1
+            "drawtext=text='{}':{}:fontsize={}:fontcolor={}:borderw={}:bordercolor={}:x={}:y={}:enable={}".format(
+                esc(line), font_opt, font_size, font_color, outline_width, outline_color, x_expr, y_expr, enable
             )
         )
-    if line2:
-        filters.append(
-            "drawtext=text='{}':{}:fontsize={}:fontcolor={}:borderw={}:bordercolor={}:x={}:y={}".format(
-                esc(line2), font_opt, font_size, font_color, outline_width, outline_color, x_expr, y2
-            )
+
+    if effect == "flicker-in" and flick_window > 0:
+        # Flicker at start, then stable
+        freq = 20.0
+        add_drawtext(
+            line1,
+            y1,
+            extra_enable=f"gt(mod((t-{t_start:.3f})*{freq:.1f},1),0.5)*between(t,{t_start:.3f},{t_start+flick_window:.3f})",
         )
+        add_drawtext(line1, y1, extra_enable=f"between(t,{t_start+flick_window:.3f},{t_end:.3f})")
+        if line2:
+            add_drawtext(
+                line2,
+                y2,
+                extra_enable=f"gt(mod((t-{t_start:.3f})*{freq:.1f},1),0.5)*between(t,{t_start:.3f},{t_start+flick_window:.3f})",
+            )
+            add_drawtext(line2, y2, extra_enable=f"between(t,{t_start+flick_window:.3f},{t_end:.3f})")
+    elif effect == "flicker-out" and flick_window > 0:
+        freq = 20.0
+        add_drawtext(line1, y1, extra_enable=f"between(t,{t_start:.3f},{t_end-flick_window:.3f})")
+        add_drawtext(
+            line1,
+            y1,
+            extra_enable=f"gt(mod((t-{t_end-flick_window:.3f})*{freq:.1f},1),0.5)*between(t,{t_end-flick_window:.3f},{t_end:.3f})",
+        )
+        if line2:
+            add_drawtext(line2, y2, extra_enable=f"between(t,{t_start:.3f},{t_end-flick_window:.3f})")
+            add_drawtext(
+                line2,
+                y2,
+                extra_enable=f"gt(mod((t-{t_end-flick_window:.3f})*{freq:.1f},1),0.5)*between(t,{t_end-flick_window:.3f},{t_end:.3f})",
+            )
+    elif effect == "flicker-in-out" and flick_window > 0:
+        freq = 20.0
+        mid_start = t_start + flick_window
+        mid_end = t_end - flick_window
+        # In
+        add_drawtext(
+            line1,
+            y1,
+            extra_enable=f"gt(mod((t-{t_start:.3f})*{freq:.1f},1),0.5)*between(t,{t_start:.3f},{mid_start:.3f})",
+        )
+        # Middle
+        add_drawtext(line1, y1, extra_enable=f"between(t,{mid_start:.3f},{mid_end:.3f})")
+        # Out
+        add_drawtext(
+            line1,
+            y1,
+            extra_enable=f"gt(mod((t-{mid_end:.3f})*{freq:.1f},1),0.5)*between(t,{mid_end:.3f},{t_end:.3f})",
+        )
+        if line2:
+            add_drawtext(
+                line2,
+                y2,
+                extra_enable=f"gt(mod((t-{t_start:.3f})*{freq:.1f},1),0.5)*between(t,{t_start:.3f},{mid_start:.3f})",
+            )
+            add_drawtext(line2, y2, extra_enable=f"between(t,{mid_start:.3f},{mid_end:.3f})")
+            add_drawtext(
+                line2,
+                y2,
+                extra_enable=f"gt(mod((t-{mid_end:.3f})*{freq:.1f},1),0.5)*between(t,{mid_end:.3f},{t_end:.3f})",
+            )
+    else:
+        # No special effect: stable text between start and end
+        add_drawtext(line1, y1)
+        if line2:
+            add_drawtext(line2, y2)
 
     filter_chain = ",".join(filters) if filters else ""
 
-    cmd = [
+    # First pass: apply text overlay
+    if icon_path is None:
+        text_target = output_path
+    else:
+        # Use a temporary file when we also need to add an icon
+        tmp = tempfile.NamedTemporaryFile(suffix=output_path.suffix, delete=False, dir=str(output_path.parent))
+        text_target = Path(tmp.name)
+        tmp.close()
+
+    cmd_text = [
         "ffmpeg",
         "-y",
         "-i", str(input_path),
@@ -104,10 +220,43 @@ def add_text_overlay(
         "-crf", "16",
         "-pix_fmt", "yuv420p",
         "-c:a", "copy",
+        str(text_target),
+    ]
+    subprocess.run(cmd_text, check=True)
+
+    if icon_path is None:
+        return
+
+    # Second pass: overlay icon beneath text, following same timing window
+    size_pct = max(1.0, float(icon_size_percent))
+    icon_scale = f"iw*{size_pct}/100"
+
+    # Approximate icon y based on second line position
+    icon_y_expr = f"{y2}+{icon_offset}" if line2 else f"{y1}+{icon_offset}"
+
+    icon_filter = (
+        f"[1:v]scale={icon_scale}:-1[ic];"
+        f"[0:v][ic]overlay=(w-overlay_w)/2:{icon_y_expr}:enable='between(t,{t_start:.3f},{t_end:.3f})'"
+    )
+
+    cmd_icon = [
+        "ffmpeg",
+        "-y",
+        "-i", str(text_target),
+        "-i", str(icon_path),
+        "-filter_complex", icon_filter,
+        "-c:v", "libx264",
+        "-preset", "medium",
+        "-crf", "16",
+        "-pix_fmt", "yuv420p",
+        "-c:a", "copy",
         str(output_path),
     ]
+    subprocess.run(cmd_icon, check=True)
 
-    subprocess.run(cmd, check=True)
+    # Clean up temporary text-only file
+    if text_target != output_path and text_target.exists():
+        text_target.unlink()
 
 
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm"}
@@ -131,6 +280,41 @@ def main():
         help="Where to place text on screen (default: center)",
     )
     parser.add_argument("--batch", "-b", action="store_true", help="Process all videos in input folder")
+    parser.add_argument(
+        "--start",
+        type=float,
+        default=0.0,
+        help="Overlay start as fraction of video duration (0.0–1.0, default 0.0)",
+    )
+    parser.add_argument(
+        "--end",
+        type=float,
+        default=1.0,
+        help="Overlay end as fraction of video duration (0.0–1.0, default 1.0)",
+    )
+    parser.add_argument(
+        "--effect",
+        choices=["none", "flicker-in", "flicker-out", "flicker-in-out"],
+        default="none",
+        help="Overlay effect (default: none)",
+    )
+    parser.add_argument(
+        "--icon",
+        type=Path,
+        help="Optional PNG icon to draw below the text",
+    )
+    parser.add_argument(
+        "--icon-size",
+        type=float,
+        default=10.0,
+        help="Icon width as percentage of video width (default: 10)",
+    )
+    parser.add_argument(
+        "--icon-offset",
+        type=int,
+        default=10,
+        help="Vertical offset (pixels) between text and icon (default: 10)",
+    )
     args = parser.parse_args()
 
     input_path = args.input.resolve()
@@ -139,6 +323,7 @@ def main():
         return 1
 
     font_path = str(args.font) if args.font and args.font.exists() else None
+    icon_path = args.icon.resolve() if args.icon and args.icon.exists() else None
 
     # If input is a folder, always process all videos inside (batch mode)
     if input_path.is_dir():
@@ -162,6 +347,12 @@ def main():
                 outline_width=args.outline,
                 font_path=font_path,
                 position=args.position,
+                start_percent=args.start,
+                end_percent=args.end,
+                effect=args.effect,
+                icon_path=icon_path,
+                icon_size_percent=args.icon_size,
+                icon_offset=args.icon_offset,
             )
         print(f"Done. Processed {len(videos)} videos.")
         return 0
@@ -187,6 +378,12 @@ def main():
         outline_width=args.outline,
         font_path=font_path,
         position=args.position,
+        start_percent=args.start,
+        end_percent=args.end,
+        effect=args.effect,
+        icon_path=icon_path,
+        icon_size_percent=args.icon_size,
+        icon_offset=args.icon_offset,
     )
 
     print(f"Done: {output_path}")

@@ -9,15 +9,17 @@ import librosa
 TARGET_WIDTH = 1080
 TARGET_HEIGHT = 1920
 
+AUDIO_EXTENSIONS = (".wav", ".mp3")
 
-def get_audio_duration(wav_path):
+
+def get_audio_duration(audio_path):
     result = subprocess.run(
         [
             "ffprobe",
             "-v", "error",
             "-show_entries", "format=duration",
             "-of", "default=noprint_wrappers=1:nokey=1",
-            str(wav_path)
+            str(audio_path)
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -45,8 +47,16 @@ def get_video_duration(video_path):
     return float(result.stdout.strip())
 
 
-def get_beat_interval(wav_path):
-    y, sr = librosa.load(str(wav_path))
+def get_video_duration_safe(video_path):
+    """Return duration in seconds or None if ffprobe fails (e.g. corrupt file)."""
+    try:
+        return get_video_duration(video_path)
+    except (subprocess.CalledProcessError, ValueError):
+        return None
+
+
+def get_beat_interval(audio_path):
+    y, sr = librosa.load(str(audio_path))
     tempo, _ = librosa.beat.beat_track(y=y, sr=sr)
     if tempo <= 0:
         return 2.0
@@ -123,10 +133,11 @@ def select_from_list(items, label):
         print("Invalid selection. Try again.")
 
 
-def run(selected_folder: Path, selected_wav: Path, base_output_name: str, num_videos: int, apply_effects: bool):
-    cwd = Path.cwd()
-    output_dir = cwd / "output"
-    output_dir.mkdir(exist_ok=True)
+def run(selected_folder: Path, audio_files: list[Path], base_output_name: str, num_videos: int, apply_effects: bool, output_dir: Path | None = None):
+    if output_dir is None:
+        output_dir = Path.cwd() / "output"
+    output_dir = output_dir.resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
 
     video_files = [
         f for f in selected_folder.iterdir()
@@ -137,16 +148,25 @@ def run(selected_folder: Path, selected_wav: Path, base_output_name: str, num_vi
         print("No video files found in selected folder.")
         return
 
-    audio_duration = get_audio_duration(selected_wav)
-    beat_interval = get_beat_interval(selected_wav)
+    if not audio_files:
+        print("No audio files provided.")
+        return
 
     print(f"\nUsing folder: {selected_folder.name}")
-    print(f"Using audio: {selected_wav.name}")
-    print(f"Audio duration: {audio_duration:.2f}s")
-    print(f"Beat interval: {beat_interval:.2f}s")
+    multi_audio = len(audio_files) > 1
+    if not multi_audio:
+        print(f"Using audio: {audio_files[0].name}")
+    else:
+        print(f"Using {len(audio_files)} audio files (random per video).")
 
     for vid_num in range(1, num_videos + 1):
+        # Pick audio: if multiple, pick random for this video
+        selected_wav = random.choice(audio_files) if multi_audio else audio_files[0]
+        audio_duration = get_audio_duration(selected_wav)
+        beat_interval = get_beat_interval(selected_wav)
+
         print(f"\n--- Generating Video {vid_num}/{num_videos} ---")
+        print(f"Using audio: {selected_wav.name}")
 
         temp_dir = Path(tempfile.mkdtemp())
         concat_file = temp_dir / "concat.txt"
@@ -170,14 +190,16 @@ def run(selected_folder: Path, selected_wav: Path, base_output_name: str, num_vi
             file = shuffled_clips[clip_pointer]
             clip_pointer += 1
 
-            clip_duration = get_video_duration(file)
+            clip_duration = get_video_duration_safe(file)
+            if clip_duration is None or clip_duration <= 0:
+                continue  # skip corrupt or zero-length file, pick next clip
 
             # Calculate duration normally
             duration = min(beat_interval, audio_duration - current_time)
 
             # --- Snap duration to full frames ---
             FPS = 30  # force consistent output fps
-            duration_frames = round(duration * FPS)
+            duration_frames = max(1, round(duration * FPS))  # at least 1 frame to avoid empty output
             duration = duration_frames / FPS
 
             if clip_duration <= duration:
@@ -231,29 +253,46 @@ def main():
     print("=== FFmpeg Vertical Music Video Builder ===")
     parser = argparse.ArgumentParser(description="Build vertical music videos from clips.")
     parser.add_argument("--clip-folder", "-c", type=Path, help="Folder containing video clips")
-    parser.add_argument("--wav", "-w", type=Path, help="WAV audio file")
+    parser.add_argument("--wav", "-w", type=Path, help="WAV or MP3 audio file")
+    parser.add_argument("--sound-folder", type=Path, help="Folder of WAV/MP3 files (random sound per video)")
     parser.add_argument("--output", "-o", default="final_vertical", help="Base output filename")
+    parser.add_argument("--output-dir", "-d", type=Path, default=None, help="Folder to save videos (default: ./output)")
     parser.add_argument("--num", "-n", type=int, default=1, help="Number of videos to generate")
     parser.add_argument("--effects", "-e", action="store_true", help="Apply cinematic effects")
     args = parser.parse_args()
 
-    if args.clip_folder and args.wav:
+    if args.clip_folder and (args.wav or args.sound_folder):
         # CLI mode
         selected_folder = args.clip_folder.resolve()
-        selected_wav = args.wav.resolve()
         if not selected_folder.exists():
             print(f"Clip folder not found: {selected_folder}")
             return
-        if not selected_wav.exists():
-            print(f"WAV file not found: {selected_wav}")
+        audio_files: list[Path] = []
+        if args.sound_folder:
+            sf = args.sound_folder.resolve()
+            if not sf.exists() or not sf.is_dir():
+                print(f"Sound folder not found: {sf}")
+                return
+            audio_files.extend(
+                f for f in sf.iterdir()
+                if f.is_file() and f.suffix.lower() in AUDIO_EXTENSIONS
+            )
+        if args.wav:
+            selected_wav = args.wav.resolve()
+            if not selected_wav.exists():
+                print(f"Audio file not found: {selected_wav}")
+                return
+            audio_files.append(selected_wav)
+        if not audio_files:
+            print("No audio files found (WAV/MP3).")
             return
-        run(selected_folder, selected_wav, args.output, args.num, args.effects)
+        out_dir = args.output_dir.resolve() if args.output_dir else None
+        run(selected_folder, audio_files, args.output, args.num, args.effects, output_dir=out_dir)
         return
 
     # Interactive mode
     cwd = Path.cwd()
     output_dir = cwd / "output"
-    output_dir.mkdir(exist_ok=True)
     print(f"Current directory: {cwd}")
 
     clip_folders = [
@@ -268,8 +307,8 @@ def main():
     if not sounds_dir.exists():
         print("No 'sounds' directory found in current folder.")
         return
-    wav_files = [f for f in sounds_dir.iterdir() if f.suffix.lower() == ".wav"]
-    selected_wav = select_from_list(wav_files, "wav files")
+    audio_files = [f for f in sounds_dir.iterdir() if f.is_file() and f.suffix.lower() in AUDIO_EXTENSIONS]
+    selected_wav = select_from_list(audio_files, "audio files (WAV/MP3)")
     if not selected_wav:
         return
 
@@ -282,7 +321,7 @@ def main():
     apply_effects_input = input("Apply cinematic effects? (y/n): ").strip().lower()
     apply_effects = apply_effects_input == "y"
 
-    run(selected_folder, selected_wav, base_output_name, num_videos, apply_effects)
+    run(selected_folder, [selected_wav], base_output_name, num_videos, apply_effects)
 
 
 if __name__ == "__main__":

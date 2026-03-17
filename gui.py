@@ -109,12 +109,20 @@ class ClipperGUI:
         self.create_clips = ttk.Entry(cf_row, width=35)
         self.create_clips.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
         ttk.Button(cf_row, text="Browse", command=lambda: self.browse_folder(self.create_clips)).pack(side=tk.LEFT)
-        ttk.Label(create_frame, text="WAV file:").pack(anchor=tk.W, pady=(10, 0))
+        ttk.Label(create_frame, text="Sound (WAV or MP3):").pack(anchor=tk.W, pady=(10, 0))
         wav_row = ttk.Frame(create_frame)
         wav_row.pack(fill=tk.X, pady=(0, 5))
         self.create_wav = ttk.Entry(wav_row, width=35)
         self.create_wav.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
-        ttk.Button(wav_row, text="Browse", command=lambda: self.browse_file(self.create_wav, [("WAV", "*.wav")])).pack(side=tk.LEFT)
+        ttk.Button(wav_row, text="Browse", command=lambda: self.browse_file(self.create_wav, [("WAV/MP3", "*.wav *.mp3"), ("WAV", "*.wav"), ("MP3", "*.mp3")])).pack(side=tk.LEFT)
+        self.create_wav_random = tk.BooleanVar(value=False)
+        ttk.Checkbutton(create_frame, text="Random sound per video from folder", variable=self.create_wav_random).pack(anchor=tk.W, pady=(8, 0))
+        wav_folder_row = ttk.Frame(create_frame)
+        wav_folder_row.pack(fill=tk.X, pady=(2, 0))
+        ttk.Label(wav_folder_row, text="Sound folder:").pack(side=tk.LEFT)
+        self.create_wav_folder = ttk.Entry(wav_folder_row, width=30)
+        self.create_wav_folder.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
+        ttk.Button(wav_folder_row, text="Browse", command=lambda: self.browse_folder(self.create_wav_folder)).pack(side=tk.LEFT)
         opts_row = ttk.Frame(create_frame)
         opts_row.pack(fill=tk.X, pady=10)
         ttk.Label(opts_row, text="Output name:").pack(side=tk.LEFT)
@@ -128,6 +136,13 @@ class ClipperGUI:
         self.create_count.pack(side=tk.LEFT, padx=5)
         self.create_effects = tk.BooleanVar(value=False)
         ttk.Checkbutton(opts_row, text="Effects", variable=self.create_effects).pack(side=tk.LEFT, padx=10)
+        ttk.Label(create_frame, text="Save videos to folder:").pack(anchor=tk.W, pady=(10, 0))
+        create_out_dir_row = ttk.Frame(create_frame)
+        create_out_dir_row.pack(fill=tk.X, pady=(0, 10))
+        self.create_output_dir = ttk.Entry(create_out_dir_row, width=35)
+        self.create_output_dir.insert(0, str(PROJECT_ROOT / "output"))
+        self.create_output_dir.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        ttk.Button(create_out_dir_row, text="Browse", command=lambda: self.browse_folder(self.create_output_dir)).pack(side=tk.LEFT)
         ttk.Button(create_frame, text="Create video", command=self.do_create).pack(anchor=tk.W)
 
         # --- Text overlay tab ---
@@ -140,8 +155,8 @@ class ClipperGUI:
         self.text_input.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
         ttk.Button(text_in_row, text="File", command=lambda: self.browse_file(self.text_input, [("Video", "*.mp4 *.mov *.mkv *.webm")])).pack(side=tk.LEFT, padx=(0, 2))
         ttk.Button(text_in_row, text="Folder", command=lambda: self.browse_folder(self.text_input)).pack(side=tk.LEFT)
-        ttk.Label(text_frame, text="Text to overlay (or use OpenAI below for one caption per video):").pack(anchor=tk.W, pady=(10, 0))
-        self.text_overlay_text = ttk.Entry(text_frame, width=40)
+        ttk.Label(text_frame, text="Text to overlay (press Enter for line break; or use OpenAI below for one caption per video):").pack(anchor=tk.W, pady=(10, 0))
+        self.text_overlay_text = tk.Text(text_frame, height=3, width=50, wrap=tk.WORD)
         self.text_overlay_text.pack(fill=tk.X, pady=(0, 5))
         # OpenAI section
         self.text_use_openai = tk.BooleanVar(value=False)
@@ -206,6 +221,43 @@ class ClipperGUI:
         ttk.Button(csv_out_row, text="Browse", command=lambda: self.browse_save_file(self.csv_output, [("CSV", "*.csv"), ("All", "*")])).pack(side=tk.LEFT)
         ttk.Button(csv_frame, text="Create CSV", command=self.do_create_csv).pack(anchor=tk.W)
 
+        # --- Video overlay tab ---
+        vo_frame = ttk.Frame(nb, padding=5)
+        nb.add(vo_frame, text="Video overlay")
+        ttk.Label(vo_frame, text="Background (video or folder of videos):").pack(anchor=tk.W)
+        vo_bg_row = ttk.Frame(vo_frame)
+        vo_bg_row.pack(fill=tk.X, pady=(0, 5))
+        self.vo_background = ttk.Entry(vo_bg_row, width=35)
+        self.vo_background.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        ttk.Button(vo_bg_row, text="File", command=lambda: self.browse_file(self.vo_background, [("Video", "*.mp4 *.mov *.mkv *.webm *.m4v")])).pack(side=tk.LEFT, padx=(0, 2))
+        ttk.Button(vo_bg_row, text="Folder", command=lambda: self.browse_folder(self.vo_background)).pack(side=tk.LEFT)
+        ttk.Label(vo_frame, text="Overlay video (the small sub-video):").pack(anchor=tk.W, pady=(10, 0))
+        vo_ov_row = ttk.Frame(vo_frame)
+        vo_ov_row.pack(fill=tk.X, pady=(0, 5))
+        self.vo_overlay = ttk.Entry(vo_ov_row, width=35)
+        self.vo_overlay.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        ttk.Button(vo_ov_row, text="Browse", command=lambda: self.browse_file(self.vo_overlay, [("Video", "*.mp4 *.mov *.mkv *.webm *.m4v")])).pack(side=tk.LEFT)
+        vo_opts = ttk.Frame(vo_frame)
+        vo_opts.pack(fill=tk.X, pady=10)
+        ttk.Label(vo_opts, text="Position:").pack(side=tk.LEFT)
+        self.vo_position = ttk.Combobox(vo_opts, width=12, values=["top-left", "top-right", "bottom-left", "bottom-right", "center"], state="readonly")
+        self.vo_position.set("bottom-right")
+        self.vo_position.pack(side=tk.LEFT, padx=5)
+        ttk.Label(vo_opts, text="Size %:").pack(side=tk.LEFT, padx=(15, 0))
+        self.vo_size = ttk.Spinbox(vo_opts, from_=5, to=80, width=5)
+        self.vo_size.delete(0, tk.END)
+        self.vo_size.insert(0, "25")
+        self.vo_size.pack(side=tk.LEFT, padx=5)
+        self.vo_loop = tk.BooleanVar(value=True)
+        ttk.Checkbutton(vo_opts, text="Loop overlay", variable=self.vo_loop).pack(side=tk.LEFT, padx=10)
+        ttk.Label(vo_frame, text="Output folder (optional):").pack(anchor=tk.W, pady=(5, 0))
+        vo_out_row = ttk.Frame(vo_frame)
+        vo_out_row.pack(fill=tk.X, pady=(0, 10))
+        self.vo_output = ttk.Entry(vo_out_row, width=35)
+        self.vo_output.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        ttk.Button(vo_out_row, text="Browse", command=lambda: self.browse_folder(self.vo_output)).pack(side=tk.LEFT)
+        ttk.Button(vo_frame, text="Add video overlay", command=self.do_video_overlay).pack(anchor=tk.W)
+
         # Log area
         ttk.Separator(main, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=10)
         ttk.Label(main, text="Output:").pack(anchor=tk.W)
@@ -269,20 +321,38 @@ class ClipperGUI:
     @run_in_thread
     def do_create(self):
         clips = self.create_clips.get().strip()
+        use_random = self.create_wav_random.get()
         wav = self.create_wav.get().strip()
+        wav_folder = self.create_wav_folder.get().strip()
         if not clips or not Path(clips).exists():
             self.root.after(0, lambda: messagebox.showwarning("Create", "Select a valid clip folder."))
             return
-        if not wav or not Path(wav).exists():
-            self.root.after(0, lambda: messagebox.showwarning("Create", "Select a valid WAV file."))
-            return
+        if use_random:
+            if not wav_folder or not Path(wav_folder).exists() or not Path(wav_folder).is_dir():
+                self.root.after(0, lambda: messagebox.showwarning("Create", "Select a valid sound folder for random sound."))
+                return
+            audio_files = list(Path(wav_folder).glob("*.wav")) + list(Path(wav_folder).glob("*.WAV")) + list(Path(wav_folder).glob("*.mp3")) + list(Path(wav_folder).glob("*.MP3"))
+            if not audio_files:
+                self.root.after(0, lambda: messagebox.showwarning("Create", "No WAV/MP3 files found in the sound folder."))
+                return
+        else:
+            if not wav or not Path(wav).exists():
+                self.root.after(0, lambda: messagebox.showwarning("Create", "Select a valid WAV or MP3 file."))
+                return
         out = self.create_output.get().strip() or "final_vertical"
+        out_dir = self.create_output_dir.get().strip()
         try:
             count = int(self.create_count.get())
         except ValueError:
             count = 1
         effects = "--effects" if self.create_effects.get() else ""
-        cmd = [sys.executable, str(PROJECT_ROOT / "create_video.py"), "--clip-folder", clips, "--wav", wav, "--output", out, "--num", str(count)]
+        cmd = [sys.executable, str(PROJECT_ROOT / "create_video.py"), "--clip-folder", clips, "--output", out, "--num", str(count)]
+        if use_random:
+            cmd.extend(["--sound-folder", wav_folder])
+        else:
+            cmd.extend(["--wav", wav])
+        if out_dir:
+            cmd.extend(["--output-dir", out_dir])
         if effects:
             cmd.append(effects)
         run_script(self.log, cmd)
@@ -313,7 +383,7 @@ class ClipperGUI:
             env["OPENAI_API_KEY"] = api_key
             run_script(self.log, cmd, env=env)
             return
-        text = self.text_overlay_text.get().strip()
+        text = self.text_overlay_text.get("1.0", tk.END).strip()
         if not text:
             self.root.after(0, lambda: messagebox.showwarning("Text overlay", "Enter text to overlay, or enable OpenAI to generate captions."))
             return
@@ -351,6 +421,36 @@ class ClipperGUI:
             "--caption", caption,
             "--output", out,
         ]
+        run_script(self.log, cmd)
+
+    @run_in_thread
+    def do_video_overlay(self):
+        bg = self.vo_background.get().strip()
+        ov = self.vo_overlay.get().strip()
+        if not bg or not Path(bg).exists():
+            self.root.after(0, lambda: messagebox.showwarning("Video overlay", "Select a valid background video or folder."))
+            return
+        if not ov or not Path(ov).exists() or not Path(ov).is_file():
+            self.root.after(0, lambda: messagebox.showwarning("Video overlay", "Select a valid overlay video file."))
+            return
+        try:
+            size_val = float(self.vo_size.get())
+        except ValueError:
+            size_val = 25.0
+        position = self.vo_position.get().strip() or "bottom-right"
+        cmd = [
+            sys.executable,
+            str(PROJECT_ROOT / "add_video_overlay.py"),
+            bg,
+            ov,
+            "--position", position,
+            "--size", str(size_val),
+        ]
+        if not self.vo_loop.get():
+            cmd.append("--no-loop")
+        out = self.vo_output.get().strip()
+        if out:
+            cmd.extend(["--output", out])
         run_script(self.log, cmd)
 
     def run(self):

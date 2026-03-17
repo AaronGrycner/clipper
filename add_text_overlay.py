@@ -36,6 +36,7 @@ def add_text_overlay(
     outline_color: str = "black",
     outline_width: int = 2,
     font_path: str | None = None,
+    position: str = "center",
 ) -> None:
     """Overlay centered text on video using ffmpeg drawtext."""
     fontfile = font_path or find_tiktok_font()
@@ -54,17 +55,40 @@ def add_text_overlay(
     def esc(s: str) -> str:
         return s.replace("'", "\\'").replace(":", "\\:")
 
+    # Map logical positions to drawtext x,y expressions (for first line)
+    if position == "top":
+        y1, y2 = "h/4-20", "h/4+20"
+    elif position == "bottom":
+        y1, y2 = "3*h/4-20", "3*h/4+20"
+    elif position == "top-left":
+        y1, y2 = "20", "60"
+    elif position == "top-right":
+        y1, y2 = "20", "60"
+    elif position == "bottom-left":
+        y1, y2 = "h-80", "h-40"
+    elif position == "bottom-right":
+        y1, y2 = "h-80", "h-40"
+    else:  # center (default)
+        y1, y2 = "h/2-20", "h/2+20"
+
+    if position in ("top-left", "bottom-left"):
+        x_expr = "20"
+    elif position in ("top-right", "bottom-right"):
+        x_expr = "w-text_w-20"
+    else:
+        x_expr = "(w-text_w)/2"
+
     filters = []
     if line1:
         filters.append(
-            "drawtext=text='{}':{}:fontsize={}:fontcolor={}:borderw={}:bordercolor={}:x=(w-text_w)/2:y=h/2-20".format(
-                esc(line1), font_opt, font_size, font_color, outline_width, outline_color
+            "drawtext=text='{}':{}:fontsize={}:fontcolor={}:borderw={}:bordercolor={}:x={}:y={}".format(
+                esc(line1), font_opt, font_size, font_color, outline_width, outline_color, x_expr, y1
             )
         )
     if line2:
         filters.append(
-            "drawtext=text='{}':{}:fontsize={}:fontcolor={}:borderw={}:bordercolor={}:x=(w-text_w)/2:y=h/2+20".format(
-                esc(line2), font_opt, font_size, font_color, outline_width, outline_color
+            "drawtext=text='{}':{}:fontsize={}:fontcolor={}:borderw={}:bordercolor={}:x={}:y={}".format(
+                esc(line2), font_opt, font_size, font_color, outline_width, outline_color, x_expr, y2
             )
         )
 
@@ -100,6 +124,12 @@ def main():
     parser.add_argument("--font-color", default="white", help="Text color (default: white)")
     parser.add_argument("--outline", type=int, default=2, help="Outline width for readability (default: 2)")
     parser.add_argument("--font", type=Path, help="Path to .ttf font file (overrides auto-detect)")
+    parser.add_argument(
+        "--position",
+        choices=["center", "top", "bottom", "top-left", "top-right", "bottom-left", "bottom-right"],
+        default="center",
+        help="Where to place text on screen (default: center)",
+    )
     parser.add_argument("--batch", "-b", action="store_true", help="Process all videos in input folder")
     args = parser.parse_args()
 
@@ -110,7 +140,8 @@ def main():
 
     font_path = str(args.font) if args.font and args.font.exists() else None
 
-    if args.batch and input_path.is_dir():
+    # If input is a folder, always process all videos inside (batch mode)
+    if input_path.is_dir():
         videos = [f for f in input_path.rglob("*") if f.is_file() and f.suffix.lower() in VIDEO_EXTENSIONS]
         if not videos:
             print(f"No video files in {input_path}")
@@ -122,13 +153,18 @@ def main():
         for i, v in enumerate(videos):
             out = out_dir / f"{v.stem}_text{v.suffix}"
             print(f"[{i+1}/{len(videos)}] {v.name} -> {out.name}")
-            add_text_overlay(v, out, args.text, font_size=args.font_size, font_color=args.font_color, outline_width=args.outline, font_path=font_path)
+            add_text_overlay(
+                v,
+                out,
+                args.text,
+                font_size=args.font_size,
+                font_color=args.font_color,
+                outline_width=args.outline,
+                font_path=font_path,
+                position=args.position,
+            )
         print(f"Done. Processed {len(videos)} videos.")
         return 0
-
-    if input_path.is_dir():
-        print("Use --batch to process all videos in a folder.")
-        return 1
 
     output_path = args.output
     if output_path is None:
@@ -150,6 +186,7 @@ def main():
         font_color=args.font_color,
         outline_width=args.outline,
         font_path=font_path,
+        position=args.position,
     )
 
     print(f"Done: {output_path}")

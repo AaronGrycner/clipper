@@ -166,10 +166,13 @@ class ClipperGUI:
         ttk.Label(text_oa_row, text="OpenAI API key:").pack(side=tk.LEFT)
         self.text_api_key = ttk.Entry(text_oa_row, width=32, show="*")
         self.text_api_key.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
-        ttk.Label(text_frame, text="Vibe (for two-line melancholy hook, e.g. 'late night city' or 'lost love'):").pack(anchor=tk.W, pady=(5, 0))
+        ttk.Label(text_frame, text="Vibe (for default two-line hook, e.g. 'late night city' or 'lost love'):").pack(anchor=tk.W, pady=(5, 0))
         self.text_vibe = ttk.Entry(text_frame, width=40)
         self.text_vibe.pack(fill=tk.X, pady=(0, 5))
         self.text_vibe.insert(0, "melancholy")
+        ttk.Label(text_frame, text="Full OpenAI prompt (optional, overrides default hook):").pack(anchor=tk.W, pady=(5, 0))
+        self.text_prompt = tk.Text(text_frame, height=4, width=50, wrap=tk.WORD)
+        self.text_prompt.pack(fill=tk.X, pady=(0, 5))
         text_opts = ttk.Frame(text_frame)
         text_opts.pack(fill=tk.X, pady=5)
         ttk.Label(text_opts, text="Font size:").pack(side=tk.LEFT)
@@ -177,6 +180,14 @@ class ClipperGUI:
         self.text_font_size.delete(0, tk.END)
         self.text_font_size.insert(0, "30")
         self.text_font_size.pack(side=tk.LEFT, padx=5)
+        ttk.Label(text_opts, text="Position:").pack(side=tk.LEFT, padx=(15, 0))
+        self.text_position = ttk.Combobox(
+            text_opts,
+            width=14,
+            values=["center", "top", "bottom", "top-left", "top-right", "bottom-left", "bottom-right"],
+            state="readonly",
+        )
+        self.text_position.set("center")
         self.text_batch = tk.BooleanVar(value=False)
         ttk.Checkbutton(text_opts, text="Batch (all videos in folder)", variable=self.text_batch).pack(side=tk.LEFT, padx=10)
         ttk.Label(text_frame, text="Output folder (optional; for batch or custom location):").pack(anchor=tk.W, pady=(5, 0))
@@ -368,6 +379,7 @@ class ClipperGUI:
             font_size = int(self.text_font_size.get())
         except ValueError:
             font_size = 72
+        position = self.text_position.get().strip() or "center"
         out = self.text_output.get().strip()
 
         if use_openai:
@@ -376,7 +388,10 @@ class ClipperGUI:
                 self.root.after(0, lambda: messagebox.showwarning("Text overlay", "Enter an OpenAI API key."))
                 return
             vibe = self.text_vibe.get().strip()
+            prompt = self.text_prompt.get("1.0", tk.END).strip()
             cmd = [sys.executable, str(PROJECT_ROOT / "generate_captions.py"), inp, "--vibe", vibe, "--font-size", str(font_size)]
+            if prompt:
+                cmd.extend(["--prompt", prompt])
             if out:
                 cmd.extend(["--output", out])
             env = os.environ.copy()
@@ -387,7 +402,7 @@ class ClipperGUI:
         if not text:
             self.root.after(0, lambda: messagebox.showwarning("Text overlay", "Enter text to overlay, or enable OpenAI to generate captions."))
             return
-        cmd = [sys.executable, str(PROJECT_ROOT / "add_text_overlay.py"), inp, "--text", text, "--font-size", str(font_size)]
+        cmd = [sys.executable, str(PROJECT_ROOT / "add_text_overlay.py"), inp, "--text", text, "--font-size", str(font_size), "--position", position]
         if self.text_batch.get():
             cmd.append("--batch")
         if out:

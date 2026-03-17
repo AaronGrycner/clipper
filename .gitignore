@@ -1,0 +1,41 @@
+# 🔒 Secrets / credentials
+api_key.txt
+credentials.json
+token.json
+cookies/
+*.env
+
+# 🧠 Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+venv/
+
+# 🎵 Audio files
+*.mp3
+*.wav
+
+# 🎬 Video files
+*.mp4
+*.gif
+
+# 📦 Generated/output folders
+output/
+ready_for_upload/
+playlist_girl/
+Alt Girl Music Songs/
+sounds/
+video playlist overlay/
+
+# 📄 Generated data
+*.csv
+*.log
+*.sqlite3
+
+# 🖥 OS / editor junk
+.DS_Store
+
+# VS Code workspace (optional)
+*.code-workspace

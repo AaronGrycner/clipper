@@ -59,9 +59,17 @@ class ClipperGUI:
         main = ttk.Frame(self.root, padding=10)
         main.pack(fill=tk.BOTH, expand=True)
 
-        # Notebook for sections
-        nb = ttk.Notebook(main)
-        nb.pack(fill=tk.BOTH, expand=True)
+        # PanedWindow: tabs on top, output log on bottom (always visible)
+        paned = ttk.PanedWindow(main, orient=tk.VERTICAL)
+        paned.pack(fill=tk.BOTH, expand=True)
+
+        # Notebook for sections (top pane)
+        nb = ttk.Notebook(paned)
+        paned.add(nb, weight=1)
+
+        # Output pane (bottom) - frame so we can add separator + label + log
+        log_frame = ttk.Frame(paned)
+        paned.add(log_frame, weight=1)
 
         # --- Download tab ---
         dl_frame = ttk.Frame(nb, padding=5)
@@ -70,12 +78,35 @@ class ClipperGUI:
         self.dl_search = ttk.Entry(dl_frame, width=40)
         self.dl_search.pack(fill=tk.X, pady=(0, 5))
         browser_row = ttk.Frame(dl_frame)
-        browser_row.pack(fill=tk.X, pady=(0, 10))
+        browser_row.pack(fill=tk.X, pady=(0, 5))
         ttk.Label(browser_row, text="Cookies:").pack(side=tk.LEFT)
         self.dl_browser = ttk.Combobox(browser_row, width=12, values=["file", "firefox", "chrome", "chromium", "brave", "edge"])
         self.dl_browser.set("file")
         self.dl_browser.pack(side=tk.LEFT, padx=5)
         ttk.Label(browser_row, text="(use browser if Pinterest blocks)").pack(side=tk.LEFT)
+        dl_opts_row = ttk.Frame(dl_frame)
+        dl_opts_row.pack(fill=tk.X, pady=(5, 10))
+        ttk.Label(dl_opts_row, text="Download:").pack(side=tk.LEFT)
+        self.dl_media_type = ttk.Combobox(
+            dl_opts_row, width=10,
+            values=["pictures", "videos", "both"],
+            state="readonly",
+        )
+        self.dl_media_type.set("videos")
+        self.dl_media_type.pack(side=tk.LEFT, padx=5)
+        ttk.Label(dl_opts_row, text="Max files:").pack(side=tk.LEFT, padx=(15, 0))
+        self.dl_max_files = ttk.Spinbox(dl_opts_row, from_=1, to=10000, width=6)
+        self.dl_max_files.delete(0, tk.END)
+        self.dl_max_files.insert(0, "")
+        self.dl_max_files.pack(side=tk.LEFT, padx=2)
+        ttk.Label(dl_opts_row, text="(empty = no limit)").pack(side=tk.LEFT)
+        ttk.Label(dl_frame, text="Save to folder (optional):").pack(anchor=tk.W, pady=(10, 0))
+        dl_out_row = ttk.Frame(dl_frame)
+        dl_out_row.pack(fill=tk.X, pady=(0, 10))
+        self.dl_output_dir = ttk.Entry(dl_out_row, width=35)
+        self.dl_output_dir.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        ttk.Button(dl_out_row, text="Browse", command=lambda: self.browse_folder(self.dl_output_dir)).pack(side=tk.LEFT)
+        ttk.Label(dl_frame, text="(empty = current directory; creates pinterest_<term> subfolder)").pack(anchor=tk.W)
         ttk.Button(dl_frame, text="Download clips", command=self.do_download).pack(anchor=tk.W)
 
         # --- Create video tab ---
@@ -126,90 +157,59 @@ class ClipperGUI:
         # --- Text overlay tab ---
         text_frame = ttk.Frame(nb, padding=5)
         nb.add(text_frame, text="Text overlay")
+
         ttk.Label(text_frame, text="Input (file or folder):").pack(anchor=tk.W)
         text_in_row = ttk.Frame(text_frame)
         text_in_row.pack(fill=tk.X, pady=(0, 5))
         self.text_input = ttk.Entry(text_in_row, width=35)
         self.text_input.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
-        ttk.Button(text_in_row, text="File", command=lambda: self.browse_file(self.text_input, [("Video", "*.mp4 *.mov *.mkv *.webm")])).pack(side=tk.LEFT, padx=(0, 2))
+        ttk.Button(
+            text_in_row,
+            text="File",
+            command=lambda: self.browse_file(self.text_input, [("Video", "*.mp4 *.mov *.mkv *.webm")]),
+        ).pack(side=tk.LEFT, padx=(0, 2))
         ttk.Button(text_in_row, text="Folder", command=lambda: self.browse_folder(self.text_input)).pack(side=tk.LEFT)
-        ttk.Label(text_frame, text="Text to overlay (press Enter for line break; or use OpenAI below for one caption per video):").pack(anchor=tk.W, pady=(10, 0))
-        self.text_overlay_text = tk.Text(text_frame, height=3, width=50, wrap=tk.WORD)
-        self.text_overlay_text.pack(fill=tk.X, pady=(0, 5))
-        # OpenAI section
-        self.text_use_openai = tk.BooleanVar(value=False)
-        ttk.Checkbutton(text_frame, text="Generate captions with OpenAI (one per video)", variable=self.text_use_openai).pack(anchor=tk.W, pady=(10, 0))
-        text_oa_row = ttk.Frame(text_frame)
-        text_oa_row.pack(fill=tk.X, pady=2)
-        ttk.Label(text_oa_row, text="OpenAI API key:").pack(side=tk.LEFT)
-        self.text_api_key = ttk.Entry(text_oa_row, width=32, show="*")
-        self.text_api_key.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
-        ttk.Label(text_frame, text="Vibe (for default two-line hook, e.g. 'late night city' or 'lost love'):").pack(anchor=tk.W, pady=(5, 0))
-        self.text_vibe = ttk.Entry(text_frame, width=40)
-        self.text_vibe.pack(fill=tk.X, pady=(0, 5))
-        self.text_vibe.insert(0, "melancholy")
-        ttk.Label(text_frame, text="Full OpenAI prompt (optional, overrides default hook):").pack(anchor=tk.W, pady=(5, 0))
-        self.text_prompt = tk.Text(text_frame, height=4, width=50, wrap=tk.WORD)
-        self.text_prompt.pack(fill=tk.X, pady=(0, 5))
+
         text_opts = ttk.Frame(text_frame)
-        text_opts.pack(fill=tk.X, pady=5)
-        ttk.Label(text_opts, text="Font size:").pack(side=tk.LEFT)
-        self.text_font_size = ttk.Spinbox(text_opts, from_=12, to=200, width=5)
+        text_opts.pack(fill=tk.X, pady=(5, 0))
+
+        ttk.Label(text_opts, text="OpenAI API key:").pack(side=tk.LEFT)
+        self.text_api_key = ttk.Entry(text_opts, width=32, show="*")
+        self.text_api_key.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
+
+        row2 = ttk.Frame(text_frame)
+        row2.pack(fill=tk.X, pady=(10, 0))
+        ttk.Label(row2, text="Emotion/vibe (for prompt):").pack(anchor=tk.W)
+        self.text_vibe = ttk.Entry(row2, width=40)
+        self.text_vibe.pack(fill=tk.X, pady=(0, 0))
+        self.text_vibe.insert(0, "melancholy")
+
+        row3 = ttk.Frame(text_frame)
+        row3.pack(fill=tk.X, pady=(10, 0))
+        ttk.Label(row3, text="Font size:").pack(side=tk.LEFT)
+        self.text_font_size = ttk.Spinbox(row3, from_=12, to=200, width=5)
         self.text_font_size.delete(0, tk.END)
         self.text_font_size.insert(0, "30")
         self.text_font_size.pack(side=tk.LEFT, padx=5)
-        ttk.Label(text_opts, text="Position:").pack(side=tk.LEFT, padx=(15, 0))
+
+        ttk.Label(row3, text="Position:").pack(side=tk.LEFT, padx=(15, 0))
         self.text_position = ttk.Combobox(
-            text_opts,
+            row3,
             width=14,
             values=["center", "top", "bottom", "top-left", "top-right", "bottom-left", "bottom-right"],
             state="readonly",
         )
         self.text_position.set("center")
         self.text_position.pack(side=tk.LEFT, padx=5)
-        ttk.Label(text_opts, text="Start% (0–100):").pack(side=tk.LEFT, padx=(15, 0))
-        self.text_start = ttk.Spinbox(text_opts, from_=0.0, to=100.0, increment=5.0, width=5)
-        self.text_start.delete(0, tk.END)
-        self.text_start.insert(0, "0.0")
-        self.text_start.pack(side=tk.LEFT, padx=2)
-        ttk.Label(text_opts, text="End% (0–100):").pack(side=tk.LEFT)
-        self.text_end = ttk.Spinbox(text_opts, from_=0.0, to=100.0, increment=5.0, width=5)
-        self.text_end.delete(0, tk.END)
-        self.text_end.insert(0, "1.0")
-        self.text_end.pack(side=tk.LEFT, padx=2)
-        ttk.Label(text_frame, text="Effect:").pack(anchor=tk.W, pady=(5, 0))
-        self.text_effect = ttk.Combobox(
-            text_frame,
-            width=16,
-            values=["none", "flicker-in", "flicker-out", "flicker-in-out"],
-            state="readonly",
-        )
-        self.text_effect.set("none")
-        self.text_effect.pack(anchor=tk.W, pady=(0, 5))
-        icon_row = ttk.Frame(text_frame)
-        icon_row.pack(fill=tk.X, pady=(5, 0))
-        self.text_icon_enabled = tk.BooleanVar(value=False)
-        ttk.Checkbutton(icon_row, text="Add icon under text", variable=self.text_icon_enabled).pack(side=tk.LEFT)
-        ttk.Label(icon_row, text="Icon PNG:").pack(side=tk.LEFT, padx=(10, 0))
-        self.text_icon_path = ttk.Entry(icon_row, width=25)
-        self.text_icon_path.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(2, 2))
-        ttk.Button(icon_row, text="Browse", command=lambda: self.browse_file(self.text_icon_path, [("PNG", "*.png")])).pack(side=tk.LEFT)
-        icon_opts = ttk.Frame(text_frame)
-        icon_opts.pack(fill=tk.X, pady=(0, 5))
-        ttk.Label(icon_opts, text="Icon size %:").pack(side=tk.LEFT)
-        self.text_icon_size = ttk.Spinbox(icon_opts, from_=1.0, to=50.0, increment=1.0, width=5)
-        self.text_icon_size.delete(0, tk.END)
-        self.text_icon_size.insert(0, "10.0")
-        self.text_icon_size.pack(side=tk.LEFT, padx=5)
-        self.text_batch = tk.BooleanVar(value=False)
-        ttk.Checkbutton(text_opts, text="Batch (all videos in folder)", variable=self.text_batch).pack(side=tk.LEFT, padx=10)
-        ttk.Label(text_frame, text="Output folder (optional; for batch or custom location):").pack(anchor=tk.W, pady=(5, 0))
+
+        ttk.Label(text_frame, text="Output folder (optional; default: next to input):").pack(anchor=tk.W, pady=(10, 0))
         text_out_row = ttk.Frame(text_frame)
         text_out_row.pack(fill=tk.X, pady=(0, 10))
         self.text_output = ttk.Entry(text_out_row, width=35)
         self.text_output.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
         ttk.Button(text_out_row, text="Browse", command=lambda: self.browse_folder(self.text_output)).pack(side=tk.LEFT)
-        ttk.Button(text_frame, text="Add text overlay", command=self.do_text_overlay).pack(anchor=tk.W)
+
+        ttk.Button(text_frame, text="Add one-line OpenAI text overlay", command=self.do_text_overlay).pack(anchor=tk.W)
 
         # --- Upload tab ---
         up_frame = ttk.Frame(nb, padding=5)
@@ -301,10 +301,36 @@ class ClipperGUI:
         ttk.Button(vo_out_row, text="Browse", command=lambda: self.browse_folder(self.vo_output)).pack(side=tk.LEFT)
         ttk.Button(vo_frame, text="Add video overlay", command=self.do_video_overlay).pack(anchor=tk.W)
 
-        # Log area
-        ttk.Separator(main, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=10)
-        ttk.Label(main, text="Output:").pack(anchor=tk.W)
-        self.log = scrolledtext.ScrolledText(main, height=12, font=("Consolas", 9), state=tk.NORMAL)
+        # --- CRT effect tab ---
+        crt_frame = ttk.Frame(nb, padding=5)
+        nb.add(crt_frame, text="CRT effect")
+        ttk.Label(crt_frame, text="Input (video file or folder):").pack(anchor=tk.W)
+        crt_in_row = ttk.Frame(crt_frame)
+        crt_in_row.pack(fill=tk.X, pady=(0, 5))
+        self.crt_input = ttk.Entry(crt_in_row, width=35)
+        self.crt_input.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        ttk.Button(crt_in_row, text="File", command=lambda: self.browse_file(self.crt_input, [("Video", "*.mp4 *.mov *.mkv *.webm *.m4v")])).pack(side=tk.LEFT, padx=(0, 2))
+        ttk.Button(crt_in_row, text="Folder", command=lambda: self.browse_folder(self.crt_input)).pack(side=tk.LEFT)
+        crt_opts = ttk.Frame(crt_frame)
+        crt_opts.pack(fill=tk.X, pady=10)
+        ttk.Label(crt_opts, text="Strength:").pack(side=tk.LEFT)
+        self.crt_strength = ttk.Spinbox(crt_opts, from_=0.5, to=3.0, increment=0.1, width=5)
+        self.crt_strength.delete(0, tk.END)
+        self.crt_strength.insert(0, "1.0")
+        self.crt_strength.pack(side=tk.LEFT, padx=5)
+        ttk.Label(crt_frame, text="Output folder (optional):").pack(anchor=tk.W, pady=(5, 0))
+        crt_out_row = ttk.Frame(crt_frame)
+        crt_out_row.pack(fill=tk.X, pady=(0, 10))
+        self.crt_output = ttk.Entry(crt_out_row, width=35)
+        self.crt_output.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        ttk.Button(crt_out_row, text="Browse", command=lambda: self.browse_folder(self.crt_output)).pack(side=tk.LEFT)
+        ttk.Label(crt_frame, text="(default: next to input with _crt suffix)").pack(anchor=tk.W)
+        ttk.Button(crt_frame, text="Apply CRT effect", command=self.do_crt_effect).pack(anchor=tk.W)
+
+        # Log area (in bottom pane)
+        ttk.Separator(log_frame, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=(0, 5))
+        ttk.Label(log_frame, text="Output:").pack(anchor=tk.W)
+        self.log = scrolledtext.ScrolledText(log_frame, height=10, font=("Consolas", 9), state=tk.NORMAL)
         self.log.pack(fill=tk.BOTH, expand=True)
 
     def browse_folder(self, entry):
@@ -335,6 +361,20 @@ class ClipperGUI:
         browser = self.dl_browser.get().strip().lower()
         if browser and browser != "file":
             cmd.extend(["--cookies-from-browser", browser])
+        media = self.dl_media_type.get().strip().lower()
+        if media and media in ("pictures", "videos", "both"):
+            cmd.extend(["--media-type", media])
+        max_val = self.dl_max_files.get().strip()
+        if max_val:
+            try:
+                n = int(max_val)
+                if n > 0:
+                    cmd.extend(["--max-files", str(n)])
+            except ValueError:
+                pass
+        out_dir = self.dl_output_dir.get().strip()
+        if out_dir:
+            cmd.extend(["--output-dir", out_dir])
         run_script(self.log, cmd)
 
     @run_in_thread
@@ -397,7 +437,6 @@ class ClipperGUI:
     @run_in_thread
     def do_text_overlay(self):
         inp = self.text_input.get().strip()
-        use_openai = self.text_use_openai.get()
         if not inp or not Path(inp).exists():
             self.root.after(0, lambda: messagebox.showwarning("Text overlay", "Select a valid file or folder."))
             return
@@ -406,84 +445,30 @@ class ClipperGUI:
         except ValueError:
             font_size = 72
         position = self.text_position.get().strip() or "center"
-        try:
-            start_p = float(self.text_start.get()) / 100.0
-            end_p = float(self.text_end.get()) / 100.0
-        except ValueError:
-            self.root.after(0, lambda: messagebox.showwarning("Text overlay", "Start% and End% must be numbers between 0 and 100."))
-            return
-        if not (0.0 <= start_p < end_p <= 1.0):
-            self.root.after(0, lambda: messagebox.showwarning("Text overlay", "Start% must be < End%, both between 0 and 100."))
-            return
-        effect = self.text_effect.get().strip() or "none"
         out = self.text_output.get().strip()
+        api_key = self.text_api_key.get().strip()
+        if not api_key:
+            self.root.after(0, lambda: messagebox.showwarning("Text overlay", "Enter an OpenAI API key."))
+            return
+        vibe = self.text_vibe.get().strip() or "melancholy"
 
-        if use_openai:
-            api_key = self.text_api_key.get().strip()
-            if not api_key:
-                self.root.after(0, lambda: messagebox.showwarning("Text overlay", "Enter an OpenAI API key."))
-                return
-            vibe = self.text_vibe.get().strip()
-            prompt = self.text_prompt.get("1.0", tk.END).strip()
-            cmd = [
-                sys.executable,
-                str(PROJECT_ROOT / "generate_captions.py"),
-                inp,
-                "--vibe",
-                vibe,
-                "--font-size",
-                str(font_size),
-                "--start",
-                str(start_p),
-                "--end",
-                str(end_p),
-                "--effect",
-                effect,
-                "--position",
-                position,
-            ]
-            if prompt:
-                cmd.extend(["--prompt", prompt])
-            if out:
-                cmd.extend(["--output", out])
-            if self.text_icon_enabled.get():
-                icon_path = self.text_icon_path.get().strip()
-                if icon_path:
-                    cmd.extend(["--icon", icon_path, "--icon-size", str(self.text_icon_size.get())])
-            env = os.environ.copy()
-            env["OPENAI_API_KEY"] = api_key
-            run_script(self.log, cmd, env=env)
-            return
-        text = self.text_overlay_text.get("1.0", tk.END).strip()
-        if not text:
-            self.root.after(0, lambda: messagebox.showwarning("Text overlay", "Enter text to overlay, or enable OpenAI to generate captions."))
-            return
         cmd = [
             sys.executable,
-            str(PROJECT_ROOT / "add_text_overlay.py"),
+            str(PROJECT_ROOT / "generate_captions.py"),
             inp,
-            "--text",
-            text,
+            "--vibe",
+            vibe,
             "--font-size",
             str(font_size),
             "--position",
             position,
-            "--start",
-            str(start_p),
-            "--end",
-            str(end_p),
-            "--effect",
-            effect,
         ]
-        if self.text_batch.get():
-            cmd.append("--batch")
         if out:
             cmd.extend(["--output", out])
-        if self.text_icon_enabled.get():
-            icon_path = self.text_icon_path.get().strip()
-            if icon_path:
-                cmd.extend(["--icon", icon_path, "--icon-size", str(self.text_icon_size.get())])
-        run_script(self.log, cmd)
+
+        env = os.environ.copy()
+        env["OPENAI_API_KEY"] = api_key
+        run_script(self.log, cmd, env=env)
 
     @run_in_thread
     def do_upload(self):
@@ -553,6 +538,26 @@ class ClipperGUI:
         if not self.vo_loop.get():
             cmd.append("--no-loop")
         out = self.vo_output.get().strip()
+        if out:
+            cmd.extend(["--output", out])
+        run_script(self.log, cmd)
+
+    @run_in_thread
+    def do_crt_effect(self):
+        inp = self.crt_input.get().strip()
+        if not inp or not Path(inp).exists():
+            self.root.after(0, lambda: messagebox.showwarning("CRT effect", "Select a valid video file or folder."))
+            return
+        cmd = [sys.executable, str(PROJECT_ROOT / "add_crt_effect.py"), inp]
+        strength = self.crt_strength.get().strip()
+        if strength:
+            try:
+                val = float(strength)
+                if val > 0:
+                    cmd.extend(["--strength", str(val)])
+            except ValueError:
+                pass
+        out = self.crt_output.get().strip()
         if out:
             cmd.extend(["--output", out])
         run_script(self.log, cmd)

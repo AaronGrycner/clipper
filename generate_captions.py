@@ -18,32 +18,102 @@ except ImportError:
     sys.exit(1)
 
 
-DEFAULT_PROMPT = (
-    "Generate a single short, catchy caption for a TikTok-style vertical video. "
-    "Reply with only the caption text, no quotes or explanation. "
-    "Video filename: {filename}"
-)
-
-HOOK_PROMPT = """Generate ONE emotional TikTok hook.
+ONE_LINER_PROMPT = """Generate ONE emotional TikTok-style on-screen hook.
 
 STRICT RULES:
-- Exactly two lines.
-- Each line must be 3 to 6 words.
-- Melancholy tone.
-- First line sets up the second.
-- Second line reveals a twist or realization.
-- Write it like viral TikTok on-screen text.
+- Return EXACTLY one line of text.
+- No newline characters.
+- 5 to 10 words.
+- Emotional/melancholy tone.
 - Avoid clichés.
 - No emojis.
 - No quotes.
 - No hashtags.
-- No extra text.
+- No extra commentary or labels.
 
-Vibe: {vibe}"""
+Emotion/vibe: {vibe}"""
 
 
-def get_caption(client: OpenAI, user_prompt: str, video_path: Path, model: str) -> str:
-    """Call OpenAI to get one caption for the video. Uses Responses API for gpt-5-mini, Chat Completions otherwise."""
+def wrap_one_liner_to_two_lines(text: str, *, font_size: int) -> str:
+    """
+    Insert a single newline to wrap long captions into up to two lines.
+
+    We keep the model output logically one-liner, but allow this display wrap
+    so long sentences don't overflow horizontally.
+    """
+    words = text.split(" ")
+    if len(words) <= 1:
+        return text
+
+    # Character budget per line (heuristic).
+    # We intentionally use a LOWER budget than “edge overflow” so wrapping happens
+    # earlier for a cleaner TikTok-like look.
+    # For font_size=30 -> ~40 chars/line (vs ~55 previously); for larger fonts -> fewer.
+    scale = 30 / max(12, font_size)
+    max_chars_per_line = max(14, int(40 * scale))
+    min_chars_per_line = int(max_chars_per_line * 0.35)
+
+    # Prefer splits that create two “balanced” lines and often land on punctuation.
+    punctuation_ends = {",", ":", ";", "-", "–", "—"}
+
+    def fits(i: int) -> bool:
+        if i <= 0 or i >= len(words):
+            return False
+        line1 = " ".join(words[:i])
+        line2 = " ".join(words[i:])
+        return len(line1) <= max_chars_per_line and len(line2) <= max_chars_per_line
+
+    best_i = None
+    best_score = None
+    # Try all split points where both lines fit.
+    for i in range(2, len(words) - 1):
+        if not fits(i):
+            continue
+        line1 = " ".join(words[:i]).strip()
+        line2 = " ".join(words[i:]).strip()
+        len1 = len(line1)
+        len2 = len(line2)
+        if len1 < min_chars_per_line:
+            continue
+
+        # Score: balance lengths + prefer punctuation boundary.
+        last_word = words[i - 1].rstrip()
+        punct_bonus = -3 if last_word and last_word[-1] in punctuation_ends else 0
+        balance_penalty = abs(len1 - len2)
+        score = balance_penalty + punct_bonus
+
+        if best_score is None or score < best_score:
+            best_score = score
+            best_i = i
+
+    # If nothing fits comfortably, fall back to an earlier/greedy wrap.
+    if best_i is None:
+        line1_words = []
+        line1_len = 0
+        for w in words:
+            next_len = line1_len + (1 if line1_words else 0) + len(w)
+            if next_len <= max_chars_per_line:
+                line1_words.append(w)
+                line1_len = next_len
+            else:
+                break
+        if not line1_words or len(line1_words) == len(words):
+            return text
+        line1 = " ".join(line1_words).strip()
+        line2 = " ".join(words[len(line1_words):]).strip()
+        if not line2:
+            return text
+        return f"{line1}\n{line2}"
+
+    line1 = " ".join(words[:best_i]).strip()
+    line2 = " ".join(words[best_i:]).strip()
+    if not line1 or not line2:
+        return text
+    return f"{line1}\n{line2}"
+
+
+def get_caption(client: OpenAI, user_prompt: str, video_path: Path, model: str, font_size: int) -> str:
+    """Call OpenAI to get one emotional one-liner caption for the video."""
     filename = video_path.name
     user_content = user_prompt + "\n\nVideo (for variety): " + filename
     raw = ""
@@ -51,14 +121,15 @@ def get_caption(client: OpenAI, user_prompt: str, video_path: Path, model: str) 
     use_responses_api = "gpt-5-mini" in model.lower()
 
     system_instruction = (
-        "You output exactly ONE caption, even if the prompt asks for more than one. "
-        "You never list multiple options. "
-        "Do not add extra blank lines, numbering, bullets, labels, or any other text."
+        "You output exactly ONE line of on-screen text. "
+        "No newline characters. "
+        "No quotes. "
+        "No extra commentary."
     )
 
     if use_responses_api:
         # GPT-5-mini: use Responses API with reasoning effort (required for this model).
-        # Use enough max_output_tokens for reasoning + two-line caption (100 was truncating before caption).
+        # Use enough max_output_tokens for reasoning + one-line caption (100 was truncating before caption).
         resp = client.responses.create(
             model=model,
             input=[
@@ -94,38 +165,36 @@ def get_caption(client: OpenAI, user_prompt: str, video_path: Path, model: str) 
         raw = (resp.choices[0].message.content or "").strip().strip('"\'')
     print(f"[OpenAI raw] {video_path.name}: {raw!r}")
 
-    text = raw
+    text = raw or ""
     if text:
+        # Normalize and force single-line output.
         text = text.replace("\r\n", "\n").replace("\r", "\n")
         text = text.replace("\u2028", "\n").replace("\u2029", "\n")
         text = text.replace("\u00a0", " ")
+        text = " ".join(text.split())
+        text = text.strip().strip('"\'')
+        # If the model included trailing sentence punctuation, remove it.
+        text = text.rstrip(".")
 
-        # If no newline exists, split on sentence punctuation
-        if "\n" not in text:
-            for sep in [". ", "? ", "! "]:
-                if sep in text:
-                    first, rest = text.split(sep, 1)
-                    text = first + sep.strip() + "\n" + rest
-                    break
-
-        # Now remove all periods
-        text = text.replace(".", "")
-
-    if not text or not text.strip():
+    if not text.strip():
         return ""
 
-    return text.strip()
+    text = text.strip()
+    # Wrap long output for display.
+    return wrap_one_liner_to_two_lines(text, font_size=font_size)
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Generate a unique caption per video with OpenAI and overlay it."
+        description="Generate one emotional one-liner per video with OpenAI and overlay it."
     )
     parser.add_argument("input", type=Path, help="Video file or folder of videos")
-    parser.add_argument("--vibe", "-v", default="",
-                        help="Vibe for the two-line hook (e.g. 'late night in the city', 'lost love'). Used in the fixed hook prompt.")
-    parser.add_argument("--prompt", "-p", default=None,
-                        help="Override: custom prompt template with {vibe} and optional {filename}. If not set, uses the built-in two-line hook prompt.")
+    parser.add_argument(
+        "--vibe",
+        "-v",
+        default="melancholy",
+        help="Emotion/vibe for the one-line prompt (e.g. 'late night in the city', 'lost love').",
+    )
     parser.add_argument("--api-key", "-k", default=os.environ.get("OPENAI_API_KEY"),
                         help="OpenAI API key (or set OPENAI_API_KEY)")
     parser.add_argument("--output", "-o", type=Path,
@@ -134,45 +203,10 @@ def main():
                         help="OpenAI model (default: gpt-5-mini)")
     parser.add_argument("--font-size", type=int, default=22, help="Overlay font size")
     parser.add_argument(
-        "--start",
-        type=float,
-        default=0.0,
-        help="Overlay start as fraction of video duration (0.0–1.0, default 0.0)",
-    )
-    parser.add_argument(
-        "--end",
-        type=float,
-        default=1.0,
-        help="Overlay end as fraction of video duration (0.0–1.0, default 1.0)",
-    )
-    parser.add_argument(
-        "--effect",
-        choices=["none", "flicker-in", "flicker-out", "flicker-in-out"],
-        default="none",
-        help="Overlay effect (default: none)",
-    )
-    parser.add_argument(
         "--position",
         choices=["center", "top", "bottom", "top-left", "top-right", "bottom-left", "bottom-right"],
         default="center",
         help="Text position on screen (default: center)",
-    )
-    parser.add_argument(
-        "--icon",
-        type=Path,
-        help="Optional PNG icon to draw below the caption",
-    )
-    parser.add_argument(
-        "--icon-size",
-        type=float,
-        default=10.0,
-        help="Icon width as percentage of video width (default: 10)",
-    )
-    parser.add_argument(
-        "--icon-offset",
-        type=int,
-        default=10,
-        help="Vertical offset (pixels) between text and icon (default: 10)",
     )
     args = parser.parse_args()
 
@@ -192,10 +226,7 @@ def main():
 
     client = OpenAI(api_key=api_key)
 
-    if args.prompt:
-        prompt_text = args.prompt.format(vibe=args.vibe or "")
-    else:
-        prompt_text = HOOK_PROMPT.format(vibe=args.vibe or "melancholy")
+    prompt_text = ONE_LINER_PROMPT.format(vibe=args.vibe or "melancholy")
 
     if input_path.is_file():
         videos = [input_path] if input_path.suffix.lower() in VIDEO_EXTENSIONS else []
@@ -211,10 +242,8 @@ def main():
         out_dir = args.output.parent
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    icon_path = args.icon.resolve() if args.icon and args.icon.exists() else None
-
     for i, video in enumerate(videos):
-        caption = get_caption(client, prompt_text, video, args.model)
+        caption = get_caption(client, prompt_text, video, args.model, args.font_size)
         if not caption or not caption.strip():
             print(f"[{i+1}/{len(videos)}] {video.name} -> (empty caption, skipping overlay)", file=sys.stderr)
             continue
@@ -227,12 +256,10 @@ def main():
                 caption,
                 font_size=args.font_size,
                 position=args.position,
-                start_percent=args.start,
-                end_percent=args.end,
-                effect=args.effect,
-                icon_path=icon_path,
-                icon_size_percent=args.icon_size,
-                icon_offset=args.icon_offset,
+                start_percent=0.0,
+                end_percent=1.0,
+                effect="none",
+                icon_path=None,
             )
         except Exception as e:
             print(f"  Error: {e}", file=sys.stderr)

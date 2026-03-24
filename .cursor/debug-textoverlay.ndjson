@@ -1,0 +1,12 @@
+{"t": 1773962251.8572326, "event": "reader_start", "cmd0": "/home/aaron/Desktop/clipper 0/venv/bin/python3"}
+{"t": 1773962252.4921167, "event": "reader_line", "n": 1, "preview": "Found 1 video(s). Output folder: /home/aaron/Desktop/clipper 0\n"}
+{"t": 1773962252.492265, "event": "reader_line", "n": 2, "preview": "[1/1] Requesting caption for final_vertical_1.mp4 ...\n"}
+{"t": 1773962318.9638567, "event": "reader_line", "n": 3, "preview": "[1/1] final_vertical_1.mp4 -> (empty caption, skipping overlay)\n"}
+{"t": 1773962318.96406, "event": "reader_line", "n": 4, "preview": "Done. Processed 1 videos.\n"}
+{"t": 1773962319.1972034, "event": "reader_end", "exit_code": 0, "line_count": 4}
+{"t": 1773962406.3272955, "event": "reader_start", "cmd0": "/home/aaron/Desktop/clipper 0/venv/bin/python3"}
+{"t": 1773962406.9439745, "event": "reader_line", "n": 1, "preview": "Found 1 video(s). Output folder: /home/aaron/Desktop/clipper 0\n"}
+{"t": 1773962406.9441047, "event": "reader_line", "n": 2, "preview": "[1/1] Requesting caption for final_vertical_1.mp4 ...\n"}
+{"t": 1773962472.7974875, "event": "reader_line", "n": 3, "preview": "[1/1] final_vertical_1.mp4 -> (empty caption, skipping overlay)\n"}
+{"t": 1773962472.7978024, "event": "reader_line", "n": 4, "preview": "Done. Processed 1 videos.\n"}
+{"t": 1773962473.0296996, "event": "reader_end", "exit_code": 0, "line_count": 4}

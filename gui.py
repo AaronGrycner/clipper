@@ -1,7 +1,9 @@
 """Bare-bones GUI for the clipper pipeline."""
 import os
+import queue
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -26,33 +28,148 @@ def log_output(text_widget, msg, end="\n"):
     text_widget.update_idletasks()
 
 
-def run_script(log, cmd, cwd=None, env=None):
+def run_script(log, cmd, cwd=None, env=None, ui_root=None):
+    """
+    Run a subprocess and stream stdout/stderr into the log widget.
+
+    ui_root: pass self.root when this is called from a worker thread (e.g. @run_in_thread).
+    Uses a reader thread + main-thread pump (batched) so Tk is not flooded with after()
+    callbacks. Blocks the caller until the child exits so callers can safely clean up temp files.
+    """
     cwd = cwd or PROJECT_ROOT
-    log_output(log, f"$ {' '.join(cmd)}\n")
-    proc_env = None
+    proc_env = os.environ.copy()
     if env is not None:
-        proc_env = os.environ.copy()
         proc_env.update(env)
-    proc = subprocess.Popen(
-        cmd,
-        cwd=cwd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-        env=proc_env,
-    )
-    for line in proc.stdout:
-        log_output(log, line.rstrip())
-    proc.wait()
-    log_output(log, f"\n[Exit code: {proc.returncode}]\n")
+    proc_env["PYTHONUNBUFFERED"] = "1"
+
+    run_cmd = list(cmd)
+    exe_name = Path(run_cmd[0]).name.lower() if run_cmd else ""
+    if run_cmd and (run_cmd[0] == sys.executable or "python" in exe_name):
+        if len(run_cmd) < 2 or run_cmd[1] != "-u":
+            run_cmd = [run_cmd[0], "-u"] + run_cmd[1:]
+
+    out_q: queue.Queue = queue.Queue()
+    done = threading.Event()
+
+    def reader():
+        try:
+            proc = subprocess.Popen(
+                run_cmd,
+                cwd=cwd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                env=proc_env,
+            )
+            for line in proc.stdout:
+                out_q.put(("LINE", line.rstrip("\r\n")))
+            code = proc.wait()
+            out_q.put(("END", code))
+        except Exception as e:
+            out_q.put(("ERR", str(e)))
+
+    threading.Thread(target=reader, daemon=True).start()
+
+    header = f"$ {' '.join(cmd)}"
+
+    def finish():
+        done.set()
+
+    if ui_root is None:
+        log_output(log, header)
+        while True:
+            kind, payload = out_q.get()
+            if kind == "LINE":
+                log_output(log, payload)
+            elif kind == "END":
+                log_output(log, f"\n[Exit code: {payload}]")
+                break
+            elif kind == "ERR":
+                log_output(log, f"\nError: {payload}")
+                break
+        return
+
+    def append_header():
+        log_output(log, header)
+
+    ui_root.after(0, append_header)
+
+    def pump():
+        try:
+            while True:
+                kind, payload = out_q.get_nowait()
+                if kind == "LINE":
+                    log_output(log, payload)
+                elif kind == "END":
+                    log_output(log, f"\n[Exit code: {payload}]")
+                    finish()
+                    return
+                elif kind == "ERR":
+                    log_output(log, f"\nError: {payload}")
+                    finish()
+                    return
+        except queue.Empty:
+            pass
+        if not done.is_set():
+            ui_root.after(40, pump)
+
+    ui_root.after(0, pump)
+    done.wait()
 
 
 class ClipperGUI:
+    def _load_txt_presets(self, base_dir: Path) -> tuple[list[str], dict[str, Path]]:
+        """
+        Return (display_values, mapping) for all *.txt under base_dir (recursive).
+        Display values are relative paths from PROJECT_ROOT for readability.
+        """
+        if not base_dir.exists():
+            return [], {}
+        paths = sorted(
+            [p for p in base_dir.rglob("*.txt") if p.is_file()],
+            key=lambda p: str(p).lower(),
+        )
+        mapping = {str(p.relative_to(PROJECT_ROOT)): p for p in paths}
+        display = list(mapping.keys())
+        return display, mapping
+
+    def _on_api_key_preset_selected(self, event):
+        sel = event.widget.get().strip()
+        if sel in ("", "(manual)"):
+            return
+        path = getattr(self, "_api_key_preset_map", {}).get(sel)
+        if not path:
+            messagebox.showwarning("API key preset", f"Preset not found: {sel}")
+            return
+        try:
+            key = path.read_text(encoding="utf-8").strip()
+        except OSError as e:
+            messagebox.showwarning("API key preset", f"Failed reading {path}:\n{e}")
+            return
+        self.text_api_key.delete(0, tk.END)
+        self.text_api_key.insert(0, key)
+
+    def _on_prompt_preset_selected(self, event):
+        sel = event.widget.get().strip()
+        if sel in ("", "(manual)"):
+            return
+        path = getattr(self, "_prompt_preset_map", {}).get(sel)
+        if not path:
+            messagebox.showwarning("Prompt preset", f"Preset not found: {sel}")
+            return
+        try:
+            prompt = path.read_text(encoding="utf-8")
+        except OSError as e:
+            messagebox.showwarning("Prompt preset", f"Failed reading {path}:\n{e}")
+            return
+        self.text_prompt.delete("1.0", tk.END)
+        self.text_prompt.insert(tk.END, prompt)
+
     def __init__(self):
         self.root = tk.Tk()
         self.root.title("Clipper")
-        self.root.geometry("640x520")
+        self.root.geometry("640x620")
         self.root.minsize(400, 300)
 
         # Main layout
@@ -158,7 +275,7 @@ class ClipperGUI:
         text_frame = ttk.Frame(nb, padding=5)
         nb.add(text_frame, text="Text overlay")
 
-        ttk.Label(text_frame, text="Input (file or folder):").pack(anchor=tk.W)
+        ttk.Label(text_frame, text="Input (one video file or a folder):").pack(anchor=tk.W)
         text_in_row = ttk.Frame(text_frame)
         text_in_row.pack(fill=tk.X, pady=(0, 5))
         self.text_input = ttk.Entry(text_in_row, width=35)
@@ -169,6 +286,11 @@ class ClipperGUI:
             command=lambda: self.browse_file(self.text_input, [("Video", "*.mp4 *.mov *.mkv *.webm")]),
         ).pack(side=tk.LEFT, padx=(0, 2))
         ttk.Button(text_in_row, text="Folder", command=lambda: self.browse_folder(self.text_input)).pack(side=tk.LEFT)
+        ttk.Label(
+            text_frame,
+            text="If you pick a folder, every video inside it (including subfolders) is processed.",
+            wraplength=600,
+        ).pack(anchor=tk.W, pady=(0, 6))
 
         text_opts = ttk.Frame(text_frame)
         text_opts.pack(fill=tk.X, pady=(5, 0))
@@ -177,12 +299,54 @@ class ClipperGUI:
         self.text_api_key = ttk.Entry(text_opts, width=32, show="*")
         self.text_api_key.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
 
-        row2 = ttk.Frame(text_frame)
-        row2.pack(fill=tk.X, pady=(10, 0))
-        ttk.Label(row2, text="Emotion/vibe (for prompt):").pack(anchor=tk.W)
-        self.text_vibe = ttk.Entry(row2, width=40)
-        self.text_vibe.pack(fill=tk.X, pady=(0, 0))
-        self.text_vibe.insert(0, "melancholy")
+        api_key_dir = PROJECT_ROOT / "api_keys"
+        api_key_display, api_key_map = self._load_txt_presets(api_key_dir)
+        self._api_key_preset_map = api_key_map
+
+        api_key_sel_row = ttk.Frame(text_frame)
+        api_key_sel_row.pack(fill=tk.X, pady=(2, 0))
+        ttk.Label(api_key_sel_row, text="API key preset:").pack(side=tk.LEFT)
+        self.api_key_preset = ttk.Combobox(
+            api_key_sel_row,
+            width=48,
+            values=["(manual)"] + api_key_display,
+            state="readonly",
+        )
+        self.api_key_preset.set("(manual)")
+        self.api_key_preset.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
+        self.api_key_preset.bind("<<ComboboxSelected>>", self._on_api_key_preset_selected)
+
+        ttk.Label(
+            text_frame,
+            text="OpenAI prompt — this text is the only instruction sent to the model. "
+            "Use {filename} if you want the current video’s file name substituted.",
+            wraplength=600,
+        ).pack(anchor=tk.W, pady=(10, 0))
+
+        prompt_dir = PROJECT_ROOT / "prompts"
+        prompt_display, prompt_map = self._load_txt_presets(prompt_dir)
+        self._prompt_preset_map = prompt_map
+
+        prompt_sel_row = ttk.Frame(text_frame)
+        prompt_sel_row.pack(fill=tk.X, pady=(0, 4))
+        ttk.Label(prompt_sel_row, text="Prompt preset:").pack(side=tk.LEFT)
+        self.prompt_preset = ttk.Combobox(
+            prompt_sel_row,
+            width=48,
+            values=["(manual)"] + prompt_display,
+            state="readonly",
+        )
+        self.prompt_preset.set("(manual)")
+        self.prompt_preset.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
+        self.prompt_preset.bind("<<ComboboxSelected>>", self._on_prompt_preset_selected)
+
+        prompt_wrap = ttk.Frame(text_frame)
+        prompt_wrap.pack(fill=tk.X, expand=False, pady=(4, 0))
+        self.text_prompt = tk.Text(prompt_wrap, height=7, width=50, wrap=tk.WORD)
+        self.text_prompt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        pp_scroll = ttk.Scrollbar(prompt_wrap, command=self.text_prompt.yview)
+        pp_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.text_prompt.configure(yscrollcommand=pp_scroll.set)
 
         row3 = ttk.Frame(text_frame)
         row3.pack(fill=tk.X, pady=(10, 0))
@@ -202,6 +366,13 @@ class ClipperGUI:
         self.text_position.set("center")
         self.text_position.pack(side=tk.LEFT, padx=5)
 
+        self.text_reveal_lines = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            row3,
+            text="Reveal lines one by one",
+            variable=self.text_reveal_lines,
+        ).pack(side=tk.LEFT, padx=(15, 0))
+
         ttk.Label(text_frame, text="Output folder (optional; default: next to input):").pack(anchor=tk.W, pady=(10, 0))
         text_out_row = ttk.Frame(text_frame)
         text_out_row.pack(fill=tk.X, pady=(0, 10))
@@ -209,7 +380,7 @@ class ClipperGUI:
         self.text_output.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
         ttk.Button(text_out_row, text="Browse", command=lambda: self.browse_folder(self.text_output)).pack(side=tk.LEFT)
 
-        ttk.Button(text_frame, text="Add one-line OpenAI text overlay", command=self.do_text_overlay).pack(anchor=tk.W)
+        ttk.Button(text_frame, text="Run OpenAI text overlay", command=self.do_text_overlay).pack(anchor=tk.W, pady=(10, 0))
 
         # --- Upload tab ---
         up_frame = ttk.Frame(nb, padding=5)
@@ -375,7 +546,7 @@ class ClipperGUI:
         out_dir = self.dl_output_dir.get().strip()
         if out_dir:
             cmd.extend(["--output-dir", out_dir])
-        run_script(self.log, cmd)
+        run_script(self.log, cmd, ui_root=self.root)
 
     @run_in_thread
     def do_purge(self):
@@ -384,7 +555,7 @@ class ClipperGUI:
             self.root.after(0, lambda: messagebox.showwarning("Purge", "Select a valid folder."))
             return
         cmd = [sys.executable, str(PROJECT_ROOT / "purge_low_quality.py"), "--folder", folder]
-        run_script(self.log, cmd)
+        run_script(self.log, cmd, ui_root=self.root)
 
     @run_in_thread
     def do_process(self):
@@ -393,7 +564,7 @@ class ClipperGUI:
             self.root.after(0, lambda: messagebox.showwarning("Process", "Select a valid folder."))
             return
         cmd = [sys.executable, str(PROJECT_ROOT / "process_videos_for_nondetection.py"), "--folder", folder]
-        run_script(self.log, cmd)
+        run_script(self.log, cmd, ui_root=self.root)
 
     @run_in_thread
     def do_create(self):
@@ -432,7 +603,29 @@ class ClipperGUI:
             cmd.extend(["--output-dir", out_dir])
         if effects:
             cmd.append(effects)
-        run_script(self.log, cmd)
+        run_script(self.log, cmd, ui_root=self.root)
+
+    def _text_overlay_prompt_path(self):
+        """Write the prompt text to a temp file; caller must delete the path when done."""
+        prompt = self.text_prompt.get("1.0", tk.END).strip()
+        if not prompt:
+            return None, "Enter an OpenAI prompt."
+        tf = tempfile.NamedTemporaryFile(
+            mode="w",
+            suffix=".txt",
+            delete=False,
+            encoding="utf-8",
+        )
+        try:
+            tf.write(prompt)
+            tf.close()
+            return tf.name, None
+        except OSError as e:
+            try:
+                os.unlink(tf.name)
+            except OSError:
+                pass
+            return None, str(e)
 
     @run_in_thread
     def do_text_overlay(self):
@@ -450,14 +643,18 @@ class ClipperGUI:
         if not api_key:
             self.root.after(0, lambda: messagebox.showwarning("Text overlay", "Enter an OpenAI API key."))
             return
-        vibe = self.text_vibe.get().strip() or "melancholy"
+
+        path, err = self._text_overlay_prompt_path()
+        if err:
+            self.root.after(0, lambda m=err: messagebox.showwarning("Text overlay", m))
+            return
 
         cmd = [
             sys.executable,
             str(PROJECT_ROOT / "generate_captions.py"),
             inp,
-            "--vibe",
-            vibe,
+            "--prompt-file",
+            path,
             "--font-size",
             str(font_size),
             "--position",
@@ -465,10 +662,18 @@ class ClipperGUI:
         ]
         if out:
             cmd.extend(["--output", out])
+        if self.text_reveal_lines.get():
+            cmd.append("--reveal-lines")
 
         env = os.environ.copy()
         env["OPENAI_API_KEY"] = api_key
-        run_script(self.log, cmd, env=env)
+        try:
+            run_script(self.log, cmd, env=env, ui_root=self.root)
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
 
     @run_in_thread
     def do_upload(self):
@@ -480,7 +685,7 @@ class ClipperGUI:
         drive_id = self.upload_drive_id.get().strip()
         if drive_id:
             cmd.extend(["--folder-id", drive_id])
-        run_script(self.log, cmd)
+        run_script(self.log, cmd, ui_root=self.root)
 
     @run_in_thread
     def do_create_csv(self):
@@ -497,7 +702,7 @@ class ClipperGUI:
             "--caption", caption,
             "--output", out,
         ]
-        run_script(self.log, cmd)
+        run_script(self.log, cmd, ui_root=self.root)
 
     @run_in_thread
     def do_video_overlay(self):
@@ -540,7 +745,7 @@ class ClipperGUI:
         out = self.vo_output.get().strip()
         if out:
             cmd.extend(["--output", out])
-        run_script(self.log, cmd)
+        run_script(self.log, cmd, ui_root=self.root)
 
     @run_in_thread
     def do_crt_effect(self):
@@ -560,7 +765,7 @@ class ClipperGUI:
         out = self.crt_output.get().strip()
         if out:
             cmd.extend(["--output", out])
-        run_script(self.log, cmd)
+        run_script(self.log, cmd, ui_root=self.root)
 
     def run(self):
         self.root.mainloop()

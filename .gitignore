@@ -22,7 +22,7 @@ venv/
 *.gif
 
 # 📦 Generated/output folders
-output/
+output*/
 ready_for_upload/
 playlist_girl/
 Alt Girl Music Songs/
@@ -32,7 +32,9 @@ api_keys/
 prompts/
 romantic dark city/
 icons/
-
+spare sounds/
+pinterest*/
+full songs/
 
 # 📄 Generated data
 *.csv

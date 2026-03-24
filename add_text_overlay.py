@@ -45,6 +45,44 @@ def get_video_duration(path: Path) -> float:
     return float(result.stdout.strip())
 
 
+def _sanitize_overlay_line(s: str) -> str:
+    """Strip characters ffmpeg drawtext / the font cannot render (controls, ZWSP, BOM)."""
+    if not s:
+        return ""
+    s = s.replace("\ufeff", "")
+    for z in ("\u200b", "\u200c", "\u200d", "\u2060"):
+        s = s.replace(z, "")
+    s = s.replace("\t", " ")
+    # Printable + normal spaces (isprintable is False for e.g. U+00A0 in some Pythons — keep common space)
+    out = []
+    for ch in s:
+        if ch.isprintable() or ch in ("\xa0",):
+            out.append(ch)
+    # ASCII apostrophe (') ends drawtext=text='...' early in libavfilter; U+2019 renders the same for most fonts.
+    return "".join(out).strip().replace("'", "\u2019")
+
+
+def _y_exprs_for_position(position: str, n: int, font_size: int) -> list[str]:
+    """Vertical stack of drawtext y expressions (one per line)."""
+    if n <= 0:
+        return []
+    step = max(int(font_size * 1.2), 18)
+    half = (n - 1) * step / 2.0
+    if position == "top":
+        return [f"h/4-{half:.1f}+{i}*{step}" for i in range(n)]
+    if position == "bottom":
+        return [f"3*h/4-{half:.1f}+{i}*{step}" for i in range(n)]
+    if position == "top-left":
+        return [f"20+{i}*{step}" for i in range(n)]
+    if position == "top-right":
+        return [f"20+{i}*{step}" for i in range(n)]
+    if position == "bottom-left":
+        return [f"h-40-{half:.1f}+{i}*{step}" for i in range(n)]
+    if position == "bottom-right":
+        return [f"h-40-{half:.1f}+{i}*{step}" for i in range(n)]
+    return [f"h/2-{half:.1f}+{i}*{step}" for i in range(n)]
+
+
 def add_text_overlay(
     input_path: Path,
     output_path: Path,
@@ -59,11 +97,17 @@ def add_text_overlay(
     start_percent: float = 0.0,
     end_percent: float = 1.0,
     effect: str = "none",
+    reveal_lines: bool = False,
     icon_path: Path | None = None,
     icon_size_percent: float = 10.0,
     icon_offset: int = 10,
 ) -> None:
-    """Overlay centered text on video using ffmpeg drawtext."""
+    """Overlay centered text on video using ffmpeg drawtext.
+
+    If ``reveal_lines`` is True and there are multiple lines, each line's visibility
+    starts at an evenly spaced time within the overlay window; earlier lines stay
+    visible (staggered cumulative reveal).
+    """
     fontfile = font_path or find_tiktok_font()
     if fontfile:
         font_opt = f"fontfile='{fontfile}'"
@@ -84,30 +128,27 @@ def add_text_overlay(
     window = max(0.0, t_end - t_start)
     flick_window = min(0.3, window / 2.0) if window > 0 else 0.0
 
-    # Normalize newlines and split into at most two lines
+    # One drawtext per line. Literal newlines inside a single drawtext string render as tofu boxes.
     norm = text.replace("\r\n", "\n").replace("\r", "\n")
-    parts = norm.split("\n", 1)
-    line1 = parts[0].strip()
-    line2 = parts[1].strip() if len(parts) > 1 else ""
+    norm = norm.replace("\u2028", "\n").replace("\u2029", "\n")
+    lines = []
+    for raw_ln in norm.split("\n"):
+        clean = _sanitize_overlay_line(raw_ln)
+        if clean:
+            lines.append(clean)
+    if not lines:
+        raise ValueError("No printable text to draw after sanitizing.")
+
+    y_exprs = _y_exprs_for_position(position, len(lines), font_size)
+
+    n_lines = len(lines)
+    if reveal_lines and n_lines > 1 and window > 0:
+        line_t_starts = [t_start + i * (window / n_lines) for i in range(n_lines)]
+    else:
+        line_t_starts = [t_start] * n_lines
 
     def esc(s: str) -> str:
         return s.replace("'", "\\'").replace(":", "\\:")
-
-    # Map logical positions to drawtext x,y expressions (for first line)
-    if position == "top":
-        y1, y2 = "h/4-20", "h/4+20"
-    elif position == "bottom":
-        y1, y2 = "3*h/4-20", "3*h/4+20"
-    elif position == "top-left":
-        y1, y2 = "20", "60"
-    elif position == "top-right":
-        y1, y2 = "20", "60"
-    elif position == "bottom-left":
-        y1, y2 = "h-80", "h-40"
-    elif position == "bottom-right":
-        y1, y2 = "h-80", "h-40"
-    else:  # center (default)
-        y1, y2 = "h/2-20", "h/2+20"
 
     if position in ("top-left", "bottom-left"):
         x_expr = "20"
@@ -118,10 +159,10 @@ def add_text_overlay(
 
     filters = []
 
-    def add_drawtext(line: str, y_expr: str, extra_enable: str | None = None):
+    def add_drawtext(line: str, y_expr: str, t_vis: float, extra_enable: str | None = None):
         if not line:
             return
-        enable_base = f"between(t,{t_start:.3f},{t_end:.3f})"
+        enable_base = f"between(t,{t_vis:.3f},{t_end:.3f})"
         if extra_enable:
             enable = f"'{enable_base}*{extra_enable}'"
         else:
@@ -132,72 +173,46 @@ def add_text_overlay(
             )
         )
 
+    freq = 20.0
     if effect == "flicker-in" and flick_window > 0:
-        # Flicker at start, then stable
-        freq = 20.0
-        add_drawtext(
-            line1,
-            y1,
-            extra_enable=f"gt(mod((t-{t_start:.3f})*{freq:.1f},1),0.5)*between(t,{t_start:.3f},{t_start+flick_window:.3f})",
-        )
-        add_drawtext(line1, y1, extra_enable=f"between(t,{t_start+flick_window:.3f},{t_end:.3f})")
-        if line2:
+        for line, y_expr, t_vs in zip(lines, y_exprs, line_t_starts):
+            flick_end = min(t_vs + flick_window, t_end)
             add_drawtext(
-                line2,
-                y2,
-                extra_enable=f"gt(mod((t-{t_start:.3f})*{freq:.1f},1),0.5)*between(t,{t_start:.3f},{t_start+flick_window:.3f})",
+                line,
+                y_expr,
+                t_vs,
+                extra_enable=f"gt(mod((t-{t_vs:.3f})*{freq:.1f},1),0.5)*between(t,{t_vs:.3f},{flick_end:.3f})",
             )
-            add_drawtext(line2, y2, extra_enable=f"between(t,{t_start+flick_window:.3f},{t_end:.3f})")
+            add_drawtext(line, y_expr, t_vs, extra_enable=f"between(t,{flick_end:.3f},{t_end:.3f})")
     elif effect == "flicker-out" and flick_window > 0:
-        freq = 20.0
-        add_drawtext(line1, y1, extra_enable=f"between(t,{t_start:.3f},{t_end-flick_window:.3f})")
-        add_drawtext(
-            line1,
-            y1,
-            extra_enable=f"gt(mod((t-{t_end-flick_window:.3f})*{freq:.1f},1),0.5)*between(t,{t_end-flick_window:.3f},{t_end:.3f})",
-        )
-        if line2:
-            add_drawtext(line2, y2, extra_enable=f"between(t,{t_start:.3f},{t_end-flick_window:.3f})")
+        for line, y_expr, t_vs in zip(lines, y_exprs, line_t_starts):
+            add_drawtext(line, y_expr, t_vs, extra_enable=f"between(t,{t_vs:.3f},{t_end-flick_window:.3f})")
             add_drawtext(
-                line2,
-                y2,
+                line,
+                y_expr,
+                t_vs,
                 extra_enable=f"gt(mod((t-{t_end-flick_window:.3f})*{freq:.1f},1),0.5)*between(t,{t_end-flick_window:.3f},{t_end:.3f})",
             )
     elif effect == "flicker-in-out" and flick_window > 0:
-        freq = 20.0
-        mid_start = t_start + flick_window
         mid_end = t_end - flick_window
-        # In
-        add_drawtext(
-            line1,
-            y1,
-            extra_enable=f"gt(mod((t-{t_start:.3f})*{freq:.1f},1),0.5)*between(t,{t_start:.3f},{mid_start:.3f})",
-        )
-        # Middle
-        add_drawtext(line1, y1, extra_enable=f"between(t,{mid_start:.3f},{mid_end:.3f})")
-        # Out
-        add_drawtext(
-            line1,
-            y1,
-            extra_enable=f"gt(mod((t-{mid_end:.3f})*{freq:.1f},1),0.5)*between(t,{mid_end:.3f},{t_end:.3f})",
-        )
-        if line2:
+        for line, y_expr, t_vs in zip(lines, y_exprs, line_t_starts):
+            line_mid_start = min(t_vs + flick_window, t_end)
             add_drawtext(
-                line2,
-                y2,
-                extra_enable=f"gt(mod((t-{t_start:.3f})*{freq:.1f},1),0.5)*between(t,{t_start:.3f},{mid_start:.3f})",
+                line,
+                y_expr,
+                t_vs,
+                extra_enable=f"gt(mod((t-{t_vs:.3f})*{freq:.1f},1),0.5)*between(t,{t_vs:.3f},{line_mid_start:.3f})",
             )
-            add_drawtext(line2, y2, extra_enable=f"between(t,{mid_start:.3f},{mid_end:.3f})")
+            add_drawtext(line, y_expr, t_vs, extra_enable=f"between(t,{line_mid_start:.3f},{mid_end:.3f})")
             add_drawtext(
-                line2,
-                y2,
+                line,
+                y_expr,
+                t_vs,
                 extra_enable=f"gt(mod((t-{mid_end:.3f})*{freq:.1f},1),0.5)*between(t,{mid_end:.3f},{t_end:.3f})",
             )
     else:
-        # No special effect: stable text between start and end
-        add_drawtext(line1, y1)
-        if line2:
-            add_drawtext(line2, y2)
+        for line, y_expr, t_vs in zip(lines, y_exprs, line_t_starts):
+            add_drawtext(line, y_expr, t_vs)
 
     filter_chain = ",".join(filters) if filters else ""
 
@@ -231,8 +246,9 @@ def add_text_overlay(
     size_pct = max(1.0, float(icon_size_percent))
     icon_scale = f"iw*{size_pct}/100"
 
-    # Approximate icon y based on second line position
-    icon_y_expr = f"{y2}+{icon_offset}" if line2 else f"{y1}+{icon_offset}"
+    # Place icon just below the last text line
+    last_y = y_exprs[-1]
+    icon_y_expr = f"({last_y})+{icon_offset}"
 
     icon_filter = (
         f"[1:v]scale={icon_scale}:-1[ic];"
@@ -299,6 +315,11 @@ def main():
         help="Overlay effect (default: none)",
     )
     parser.add_argument(
+        "--reveal-lines",
+        action="store_true",
+        help="Show each non-empty line one after another across the overlay time window (cumulative).",
+    )
+    parser.add_argument(
         "--icon",
         type=Path,
         help="Optional PNG icon to draw below the text",
@@ -350,6 +371,7 @@ def main():
                 start_percent=args.start,
                 end_percent=args.end,
                 effect=args.effect,
+                reveal_lines=args.reveal_lines,
                 icon_path=icon_path,
                 icon_size_percent=args.icon_size,
                 icon_offset=args.icon_offset,
@@ -381,6 +403,7 @@ def main():
         start_percent=args.start,
         end_percent=args.end,
         effect=args.effect,
+        reveal_lines=args.reveal_lines,
         icon_path=icon_path,
         icon_size_percent=args.icon_size,
         icon_offset=args.icon_offset,
